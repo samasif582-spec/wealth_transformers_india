@@ -371,7 +371,10 @@ export class MetaMessagesAdapter {
         success: false,
         mockMode: false,
         errorCode: err.name === 'AbortError' ? 'AMBIGUOUS_TIMEOUT' : 'NETWORK_ERROR',
-        errorMessage: err.message,
+        errorMessage:
+          err.name === 'AbortError'
+            ? 'Request timed out waiting for WhatsApp API response — delivery may still succeed'
+            : err.message,
         errorCategory: err.name === 'AbortError' ? 'AMBIGUOUS' : 'TRANSIENT',
       };
     }
@@ -455,7 +458,10 @@ export class MetaMessagesAdapter {
         success: false,
         mockMode: false,
         errorCode: err.name === 'AbortError' ? 'AMBIGUOUS_TIMEOUT' : 'NETWORK_ERROR',
-        errorMessage: err.message,
+        errorMessage:
+          err.name === 'AbortError'
+            ? 'Request timed out waiting for WhatsApp API response — delivery may still succeed'
+            : err.message,
         errorCategory: err.name === 'AbortError' ? 'AMBIGUOUS' : 'TRANSIENT',
       };
     }

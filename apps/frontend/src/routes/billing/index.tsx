@@ -13,11 +13,21 @@ import {
   Send,
   Building2,
   FileSpreadsheet,
+  HardDrive,
+  Database,
+  MessageSquare,
 } from 'lucide-react';
 import { StatsCard } from '../../components/ui/StatsCard';
 import { Badge } from '../../components/ui/Badge';
 import { toast } from '../../components/ui/useToast';
 import { apiClient } from '../../lib/api-client';
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const idx = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${(bytes / Math.pow(1024, idx)).toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
+}
 
 interface BillingUsage {
   billingCycle: string;
@@ -33,6 +43,7 @@ interface BillingUsage {
   rates: {
     utilityInr: number;
     marketingInr: number;
+    authenticationInr: number;
     serviceInr: number;
     gstRatePercent: number;
   };
@@ -41,11 +52,31 @@ interface BillingUsage {
     utilityCostInr: number;
     marketingCount: number;
     marketingCostInr: number;
+    authenticationCount: number;
+    authenticationCostInr: number;
     serviceCount: number;
     serviceCostInr: number;
   };
+  customChats?: {
+    outboundCount: number;
+    inboundCount: number;
+    totalCount: number;
+  };
+  storage?: {
+    chatJsonBytes: number;
+    mediaBytes: number;
+    totalChatDiskBytes: number;
+    postgresDbBytes: number;
+    storageQuotaBytes: number;
+    usagePercentage: number;
+    chatFilesCount: number;
+    mediaFilesCount: number;
+    hostDiskTotalBytes: number;
+    hostDiskFreeBytes: number;
+  };
   financials: {
     basePackageCostInr: number;
+    metaUsageCostExclGstInr?: number;
     extraCostExclGstInr: number;
     extraGstInr: number;
     totalExtraCostInr: number;
@@ -80,6 +111,10 @@ export const BillingPage: React.FC = () => {
   const [usage, setUsage] = useState<BillingUsage | null>(null);
   const [report, setReport] = useState<ExtraCostReport | null>(null);
   const [loading, setLoading] = useState(true);
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [recipients, setRecipients] = useState<string[]>([
     'finance@wealthtransformers.in',
@@ -89,12 +124,12 @@ export const BillingPage: React.FC = () => {
   const [customNote, setCustomNote] = useState('');
   const [sendingShare, setSendingShare] = useState(false);
 
-  const fetchBillingData = async () => {
+  const fetchBillingData = async (cycle = selectedMonth) => {
     try {
       setLoading(true);
       const [usageRes, reportRes] = await Promise.allSettled([
-        apiClient.get('/billing/usage'),
-        apiClient.get('/billing/extra-cost-report'),
+        apiClient.get('/billing/usage', { params: { cycle } }),
+        apiClient.get('/billing/extra-cost-report', { params: { cycle } }),
       ]);
 
       if (usageRes.status === 'fulfilled') {
@@ -111,8 +146,33 @@ export const BillingPage: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchBillingData();
-  }, []);
+    fetchBillingData(selectedMonth);
+  }, [selectedMonth]);
+
+  const handleDownloadCsv = () => {
+    if (!usage) return;
+    const rows = [
+      ['Billing Cycle', usage.billingCycle],
+      ['Total Outbound Messages', String(usage.totalMessagesSent)],
+      ['Delivered', String(usage.deliveredMessages)],
+      ['Failed', String(usage.failedMessages)],
+      ['Marketing Messages', String(usage.breakdown.marketingCount), `INR ${usage.breakdown.marketingCostInr}`],
+      ['Utility Messages', String(usage.breakdown.utilityCount), `INR ${usage.breakdown.utilityCostInr}`],
+      ['Authentication Messages', String(usage.breakdown.authenticationCount), `INR ${usage.breakdown.authenticationCostInr}`],
+      ['Service / 24h Free Chat', String(usage.breakdown.serviceCount), 'INR 0'],
+      ['Meta Usage Excl GST', '', `INR ${usage.financials.extraCostExclGstInr}`],
+      [`GST (${usage.rates.gstRatePercent}%)`, '', `INR ${usage.financials.extraGstInr}`],
+      ['Total Net Payable', '', `INR ${usage.financials.totalNetInvoiceInr}`],
+    ];
+    const csv = rows.map((r) => r.join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `whatsapp-billing-${selectedMonth}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const handleShareReport = async () => {
     try {
@@ -182,7 +242,21 @@ export const BillingPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <input
+            type="month"
+            value={selectedMonth}
+            onChange={(e) => setSelectedMonth(e.target.value)}
+            className="px-3 py-2 rounded-xl text-xs font-semibold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+          />
+          <button
+            onClick={handleDownloadCsv}
+            className="apple-btn-secondary"
+            title="Download CSV Billing Report"
+          >
+            <Download className="w-4 h-4" />
+            Export CSV
+          </button>
           <button
             onClick={() => fetchBillingData()}
             className="apple-btn-secondary"
@@ -246,10 +320,12 @@ export const BillingPage: React.FC = () => {
             </div>
             <div>
               <h3 className="text-sm font-semibold text-emerald-900 dark:text-emerald-200">
-                WhatsApp Traffic Within Monthly Quota ({quotaUsedPct}% Consumed)
+                Pay-As-You-Go Meta Cloud API Billing Active
               </h3>
               <p className="text-xs text-emerald-700/90 dark:text-emerald-400 mt-0.5">
-                {(usage?.monthlyQuota || 10000) - (usage?.totalMessagesSent || 0)} messages remaining in your base plan package before any extra cost is incurred.
+                {usage?.monthlyQuota && usage.monthlyQuota > 0
+                  ? `${Math.max(0, usage.monthlyQuota - (usage?.totalMessagesSent || 0)).toLocaleString()} messages remaining in configured threshold (${quotaUsedPct}% used).`
+                  : `${usage?.totalMessagesSent?.toLocaleString() || 0} outbound messages tracked this cycle with real Meta category rates.`}
               </p>
             </div>
           </div>
@@ -290,60 +366,43 @@ export const BillingPage: React.FC = () => {
       {/* Key Stats Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
         <StatsCard
-          title="Total Messages Dispatched"
+          title="Total Outbound Messages"
           value={usage?.totalMessagesSent.toLocaleString() || '0'}
           subtitle={`${usage?.deliveredMessages || 0} delivered, ${usage?.failedMessages || 0} failed`}
           icon={<Send className="w-5 h-5 text-emerald-500" />}
         />
         <StatsCard
-          title="Base Monthly Package"
-          value={`₹${(usage?.financials.basePackageCostInr || 4999).toLocaleString('en-IN')}`}
-          subtitle="Fixed infrastructure & quota allotment"
+          title="Meta Usage (Excl. GST)"
+          value={`₹${(usage?.financials.extraCostExclGstInr || 0).toLocaleString('en-IN')}`}
+          subtitle="Marketing + Utility + Auth templates"
           icon={<Building2 className="w-5 h-5 text-blue-500" />}
         />
         <StatsCard
-          title="Extra Cost Incurred"
-          value={`₹${(usage?.financials.totalExtraCostInr || 0).toLocaleString('en-IN')}`}
-          subtitle={isOver ? `${usage?.overageMessagesCount} overage msgs + 18% GST` : 'Zero overage incurred'}
+          title={`GST (${usage?.rates.gstRatePercent ?? 18}%)`}
+          value={`₹${(usage?.financials.extraGstInr || 0).toLocaleString('en-IN')}`}
+          subtitle={
+            (usage?.financials.basePackageCostInr || 0) > 0
+              ? `Base ₹${usage?.financials.basePackageCostInr.toLocaleString('en-IN')} + Tax`
+              : 'Tax on Meta Cloud API usage'
+          }
           icon={<IndianRupee className="w-5 h-5 text-amber-500" />}
         />
         <StatsCard
-          title="Total Net Billable"
-          value={`₹${(usage?.financials.totalNetInvoiceInr || 4999).toLocaleString('en-IN')}`}
-          subtitle="Current month total payable"
+          title="Total Net Payable"
+          value={`₹${(usage?.financials.totalNetInvoiceInr || 0).toLocaleString('en-IN')}`}
+          subtitle="Real-time cycle total (incl. GST)"
           icon={<Receipt className="w-5 h-5 text-purple-500" />}
         />
       </div>
 
-      {/* Conversation Tier Breakdown */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="bg-white/80 dark:bg-[#15171C]/80 backdrop-blur-2xl p-6 rounded-[24px] border border-black/5 dark:border-white/10 shadow-apple-card dark:shadow-apple-card-dark space-y-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">
-              Utility Tier
-            </span>
-            <Badge variant="info">₹{usage?.rates.utilityInr}/msg</Badge>
-          </div>
-          <div>
-            <p className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-              {usage?.breakdown.utilityCount.toLocaleString() || 0}
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Birthdays, Anniversaries, OTPs, Status</p>
-          </div>
-          <div className="pt-3 border-t border-black/5 dark:border-white/5 flex items-center justify-between text-xs">
-            <span className="text-slate-500 dark:text-slate-400">Category Cost</span>
-            <span className="font-semibold text-slate-800 dark:text-slate-200">
-              ₹{usage?.breakdown.utilityCostInr.toLocaleString('en-IN')}
-            </span>
-          </div>
-        </div>
-
+      {/* Conversation Tier Breakdown (All 4 Meta Categories) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
         <div className="bg-white/80 dark:bg-[#15171C]/80 backdrop-blur-2xl p-6 rounded-[24px] border border-black/5 dark:border-white/10 shadow-apple-card dark:shadow-apple-card-dark space-y-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wider text-purple-600 dark:text-purple-400">
-              Marketing Tier
+              Marketing
             </span>
-            <Badge variant="purple">₹{usage?.rates.marketingInr}/msg</Badge>
+            <Badge variant="purple">₹{usage?.rates.marketingInr ?? 0}/msg</Badge>
           </div>
           <div>
             <p className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -354,7 +413,49 @@ export const BillingPage: React.FC = () => {
           <div className="pt-3 border-t border-black/5 dark:border-white/5 flex items-center justify-between text-xs">
             <span className="text-slate-500 dark:text-slate-400">Category Cost</span>
             <span className="font-semibold text-slate-800 dark:text-slate-200">
-              ₹{usage?.breakdown.marketingCostInr.toLocaleString('en-IN')}
+              ₹{(usage?.breakdown.marketingCostInr ?? 0).toLocaleString('en-IN')}
+            </span>
+          </div>
+        </div>
+
+        <div className="bg-white/80 dark:bg-[#15171C]/80 backdrop-blur-2xl p-6 rounded-[24px] border border-black/5 dark:border-white/10 shadow-apple-card dark:shadow-apple-card-dark space-y-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+              Utility
+            </span>
+            <Badge variant="info">₹{usage?.rates.utilityInr ?? 0}/msg</Badge>
+          </div>
+          <div>
+            <p className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+              {usage?.breakdown.utilityCount.toLocaleString() || 0}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Birthdays, Anniversaries, Alerts</p>
+          </div>
+          <div className="pt-3 border-t border-black/5 dark:border-white/5 flex items-center justify-between text-xs">
+            <span className="text-slate-500 dark:text-slate-400">Category Cost</span>
+            <span className="font-semibold text-slate-800 dark:text-slate-200">
+              ₹{(usage?.breakdown.utilityCostInr ?? 0).toLocaleString('en-IN')}
+            </span>
+          </div>
+        </div>
+
+        <div className="bg-white/80 dark:bg-[#15171C]/80 backdrop-blur-2xl p-6 rounded-[24px] border border-black/5 dark:border-white/10 shadow-apple-card dark:shadow-apple-card-dark space-y-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+              Authentication
+            </span>
+            <Badge variant="warning">₹{usage?.rates.authenticationInr ?? 0}/msg</Badge>
+          </div>
+          <div>
+            <p className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+              {usage?.breakdown.authenticationCount?.toLocaleString() || 0}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">OTPs & Security Verification</p>
+          </div>
+          <div className="pt-3 border-t border-black/5 dark:border-white/5 flex items-center justify-between text-xs">
+            <span className="text-slate-500 dark:text-slate-400">Category Cost</span>
+            <span className="font-semibold text-slate-800 dark:text-slate-200">
+              ₹{(usage?.breakdown.authenticationCostInr ?? 0).toLocaleString('en-IN')}
             </span>
           </div>
         </div>
@@ -362,24 +463,102 @@ export const BillingPage: React.FC = () => {
         <div className="bg-white/80 dark:bg-[#15171C]/80 backdrop-blur-2xl p-6 rounded-[24px] border border-black/5 dark:border-white/10 shadow-apple-card dark:shadow-apple-card-dark space-y-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-              Service Tier
+              Service (24h Window)
             </span>
-            <Badge variant="success">₹{usage?.rates.serviceInr}/msg</Badge>
+            <Badge variant="success">FREE (₹0)</Badge>
           </div>
           <div>
             <p className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
               {usage?.breakdown.serviceCount.toLocaleString() || 0}
             </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Inbound replies & support inquiries</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {usage?.customChats?.outboundCount || 0} out / {usage?.customChats?.inboundCount || 0} in (1-on-1 Chats)
+            </p>
           </div>
           <div className="pt-3 border-t border-black/5 dark:border-white/5 flex items-center justify-between text-xs">
             <span className="text-slate-500 dark:text-slate-400">Category Cost</span>
-            <span className="font-semibold text-slate-800 dark:text-slate-200">
-              ₹{usage?.breakdown.serviceCostInr.toLocaleString('en-IN')}
+            <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+              ₹0 (Free)
             </span>
           </div>
         </div>
       </div>
+
+      {/* Platform & Hosting Storage Utilization */}
+      {usage?.storage && (
+        <div className="bg-white/80 dark:bg-[#15171C]/80 backdrop-blur-2xl p-6 rounded-[26px] border border-black/5 dark:border-white/10 shadow-apple-card dark:shadow-apple-card-dark space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <HardDrive className="w-5 h-5 text-sky-500" />
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                  Platform & Hosting Storage Utilization
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Real disk usage across 1-on-1 chat JSON logs, media uploads, PostgreSQL, and host volume.
+                </p>
+              </div>
+            </div>
+            <span className="text-xs font-mono font-bold text-slate-800 dark:text-slate-200">
+              {formatBytes(usage.storage.totalChatDiskBytes + usage.storage.postgresDbBytes)} / {formatBytes(usage.storage.storageQuotaBytes)} ({usage.storage.usagePercentage}%)
+            </span>
+          </div>
+
+          <div className="w-full h-2.5 rounded-full bg-black/5 dark:bg-white/10 overflow-hidden">
+            <div
+              className="h-full bg-sky-500 rounded-full transition-all duration-500"
+              style={{ width: `${Math.min(100, Math.max(1, usage.storage.usagePercentage))}%` }}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-1 text-xs">
+            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-black/5 dark:border-white/5">
+              <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 mb-1">
+                <MessageSquare className="w-3.5 h-3.5 text-emerald-500" />
+                Chat History Disk
+              </div>
+              <div className="text-base font-bold text-slate-900 dark:text-white">
+                {formatBytes(usage.storage.chatJsonBytes)}
+              </div>
+              <div className="text-[11px] text-slate-400">{usage.storage.chatFilesCount} client thread(s)</div>
+            </div>
+            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-black/5 dark:border-white/5">
+              <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 mb-1">
+                <FileSpreadsheet className="w-3.5 h-3.5 text-purple-500" />
+                Media Uploads Disk
+              </div>
+              <div className="text-base font-bold text-slate-900 dark:text-white">
+                {formatBytes(usage.storage.mediaBytes)}
+              </div>
+              <div className="text-[11px] text-slate-400">{usage.storage.mediaFilesCount} photo/PDF file(s)</div>
+            </div>
+            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-black/5 dark:border-white/5">
+              <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 mb-1">
+                <Database className="w-3.5 h-3.5 text-blue-500" />
+                PostgreSQL DB
+              </div>
+              <div className="text-base font-bold text-slate-900 dark:text-white">
+                {formatBytes(usage.storage.postgresDbBytes)}
+              </div>
+              <div className="text-[11px] text-slate-400">Clients, templates & logs</div>
+            </div>
+            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-black/5 dark:border-white/5">
+              <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 mb-1">
+                <HardDrive className="w-3.5 h-3.5 text-amber-500" />
+                Host Volume Free
+              </div>
+              <div className="text-base font-bold text-slate-900 dark:text-white">
+                {usage.storage.hostDiskFreeBytes > 0 ? formatBytes(usage.storage.hostDiskFreeBytes) : 'N/A'}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {usage.storage.hostDiskTotalBytes > 0
+                  ? `of ${formatBytes(usage.storage.hostDiskTotalBytes)} total`
+                  : 'Container volume'}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Campaign Attributions Table */}
       <div className="bg-white/80 dark:bg-[#15171C]/80 backdrop-blur-2xl rounded-[28px] border border-black/5 dark:border-white/10 overflow-hidden shadow-apple-card dark:shadow-apple-card-dark">

@@ -19,9 +19,11 @@ import {
   ConsentStatus,
   DeliveryStatus,
   Prisma,
+  TemplateStatus,
 } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { QUEUE_NAMES, getRedisConnection } from '../queue/queue.constants';
+import { getISTDateMMDD, getISTYear } from '../common/utils/ist-date.util';
 import * as crypto from 'crypto';
 import { CreateCampaignDto } from './dto/create-campaign.dto';
 
@@ -49,6 +51,24 @@ export class CampaignsService {
    * Builds the Prisma where clause for audience segmentation.
    * STRICTLY enforces Property P1 (consentStatus = OPTED_IN) and Property P5 (deleted_at IS NULL).
    */
+  private async getTodayBirthdayClientIds(): Promise<string[]> {
+    const mmdd = getISTDateMMDD();
+    const year = getISTYear();
+    const isLeapYear = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+    const matchDates = mmdd === '02-28' && !isLeapYear ? ['02-28', '02-29'] : [mmdd];
+
+    const rows = await this.prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT id
+      FROM clients
+      WHERE date_of_birth IS NOT NULL
+        AND TO_CHAR(date_of_birth, 'MM-DD') = ANY(${matchDates})
+        AND communication_consent = 'OPTED_IN'
+        AND deleted_at IS NULL
+        AND account_status = 'ACTIVE'
+    `;
+    return rows.map((r) => r.id);
+  }
+
   private buildAudienceFilter(audienceFilters?: any): Prisma.ClientWhereInput {
     const where: Prisma.ClientWhereInput = {
       communicationConsent: ConsentStatus.OPTED_IN,
@@ -81,8 +101,18 @@ export class CampaignsService {
       throw new NotFoundException(`Message template ${dto.template_id} not found`);
     }
 
+    if (template.status !== TemplateStatus.APPROVED) {
+      throw new BadRequestException(
+        `Template "${template.name}" must be APPROVED before creating a campaign (current status: ${template.status})`,
+      );
+    }
+
     // Resolve initial audience count strictly checking OPTED_IN (Property P1)
     const audienceWhere = this.buildAudienceFilter(dto.audience_filters);
+    if (dto.type === CampaignType.BIRTHDAY) {
+      const birthdayIds = await this.getTodayBirthdayClientIds();
+      audienceWhere.id = { in: birthdayIds };
+    }
     const resolvedRecipientCount = await this.prisma.client.count({ where: audienceWhere });
 
     // Determine initial status: Promotional & Festival requires approval
@@ -335,8 +365,45 @@ export class CampaignsService {
     });
     if (!campaign) throw new NotFoundException(`Campaign ${id} not found`);
 
+    if (campaign.template.status !== TemplateStatus.APPROVED) {
+      throw new BadRequestException(
+        `Template "${campaign.template.name}" is not APPROVED (current status: ${campaign.template.status})`,
+      );
+    }
+
+    if (campaign.status === CampaignStatus.PENDING_APPROVAL) {
+      throw new BadRequestException(
+        'Campaign requires Executive Approval on the Dashboard before it can be dispatched',
+      );
+    }
+
+    const requiresApproval =
+      campaign.campaignType === CampaignType.PROMOTIONAL ||
+      campaign.campaignType === CampaignType.FESTIVAL;
+
+    if (requiresApproval && campaign.status !== CampaignStatus.APPROVED) {
+      throw new BadRequestException(
+        `Promotional/Festival campaign must be APPROVED before dispatch (current status: ${campaign.status})`,
+      );
+    }
+
+    if (
+      campaign.status === CampaignStatus.REJECTED ||
+      campaign.status === CampaignStatus.CANCELLED ||
+      campaign.status === CampaignStatus.EXECUTING ||
+      campaign.status === CampaignStatus.COMPLETED
+    ) {
+      throw new BadRequestException(
+        `Campaign cannot be dispatched from status ${campaign.status}`,
+      );
+    }
+
     // Lock audience snapshot
     const audienceWhere = this.buildAudienceFilter(campaign.segmentFilter);
+    if (campaign.campaignType === CampaignType.BIRTHDAY) {
+      const birthdayIds = await this.getTodayBirthdayClientIds();
+      audienceWhere.id = { in: birthdayIds };
+    }
     const eligibleClients = await this.prisma.client.findMany({
       where: audienceWhere,
       select: { id: true, fullName: true, whatsappNumber: true, preferredLanguage: true },
@@ -503,5 +570,25 @@ export class CampaignsService {
     });
 
     return updated;
+  }
+
+  async getQueueStatus(): Promise<{ paused: boolean }> {
+    if (!this.campaignQueue) return { paused: false };
+    const paused = await this.campaignQueue.isPaused();
+    return { paused };
+  }
+
+  async pauseQueue(): Promise<{ paused: boolean }> {
+    if (this.campaignQueue) {
+      await this.campaignQueue.pause();
+    }
+    return { paused: true };
+  }
+
+  async resumeQueue(): Promise<{ paused: boolean }> {
+    if (this.campaignQueue) {
+      await this.campaignQueue.resume();
+    }
+    return { paused: false };
   }
 }

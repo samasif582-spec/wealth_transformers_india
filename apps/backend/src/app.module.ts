@@ -10,7 +10,6 @@ import { UsersModule } from './users/users.module';
 import { ClientsModule } from './clients/clients.module';
 import { ConsentModule } from './consent/consent.module';
 import { TemplatesModule } from './templates/templates.module';
-import { MediaModule } from './media/media.module';
 import { CampaignsModule } from './campaigns/campaigns.module';
 import { WebhooksModule } from './webhooks/webhooks.module';
 import { AnalyticsModule } from './analytics/analytics.module';
@@ -63,7 +62,6 @@ import { RolesGuard } from './auth/guards/roles.guard';
     ClientsModule,
     ConsentModule,
     TemplatesModule,
-    MediaModule,
     CampaignsModule,
     WebhooksModule,
     AnalyticsModule,

@@ -21,7 +21,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "={{$env.N8N_BACKEND_URL || 'http://localhost:3000'}}/api/v1/internal/automation/birthday-clients",
+        "url": "={{$env.N8N_BACKEND_URL || 'http://127.0.0.1:3000'}}/api/v1/internal/automation/birthday-clients",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -59,7 +59,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "={{$env.N8N_BACKEND_URL || 'http://localhost:3000'}}/api/v1/internal/campaigns/batch-enqueue",
+        "url": "={{$env.N8N_BACKEND_URL || 'http://127.0.0.1:3000'}}/api/v1/internal/campaigns/batch-enqueue",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [

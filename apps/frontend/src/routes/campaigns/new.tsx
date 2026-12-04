@@ -61,7 +61,7 @@ export const CampaignCreatePage: React.FC = () => {
       try {
         setLoadingTemplates(true);
         const [templatesRes, statsRes] = await Promise.allSettled([
-          apiClient.get('/templates?limit=50'),
+          apiClient.get('/templates?status=APPROVED&limit=50'),
           apiClient.get('/clients/stats'),
         ]);
 

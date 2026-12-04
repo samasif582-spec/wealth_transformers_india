@@ -22,6 +22,7 @@ import {
   AuditActionType,
   UserRole,
   Prisma,
+  TemplateStatus,
 } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { QUEUE_NAMES, getRedisConnection } from '../queue/queue.constants';
@@ -559,7 +560,19 @@ export class ClientsService implements OnModuleInit {
       }),
     ]);
 
+    const consentMap = new Map(
+      byConsent.map((r) => [r.communicationConsent, r._count._all]),
+    );
+    const optedIn = consentMap.get(ConsentStatus.OPTED_IN) ?? 0;
+    const optedOut = consentMap.get(ConsentStatus.OPTED_OUT) ?? 0;
+    const pending = consentMap.get(ConsentStatus.PENDING) ?? 0;
+    const total = optedIn + optedOut + pending;
+
     return {
+      total,
+      optedIn,
+      optedOut,
+      pending,
       byConsent: byConsent.map((r) => ({
         status: r.communicationConsent,
         count: r._count._all,
@@ -571,13 +584,139 @@ export class ClientsService implements OnModuleInit {
     };
   }
 
-  async getClientMessages(clientId: string) {
+  async getChatList(query: {
+    page?: number;
+    limit?: number;
+    q?: string;
+    filter?: 'ALL' | 'OPTED_IN' | 'HNI' | 'RETAIL';
+  }) {
+    const page = Math.max(1, query.page || 1);
+    const limit = Math.min(100, Math.max(1, query.limit || 40));
+
+    const where: Prisma.ClientWhereInput = {
+      deletedAt: null,
+      ...(query.filter === 'OPTED_IN' ? { communicationConsent: ConsentStatus.OPTED_IN } : {}),
+      ...(query.filter === 'HNI' ? { categoryTier: CategoryTier.HNI } : {}),
+      ...(query.filter === 'RETAIL' ? { categoryTier: CategoryTier.RETAIL } : {}),
+    };
+
+    if (query.q?.trim()) {
+      const term = query.q.trim();
+      const digits = term.replace(/\D/g, '');
+      where.OR = [
+        { fullName: { contains: term, mode: 'insensitive' } },
+        { whatsappNumber: { contains: term, mode: 'insensitive' } },
+        ...(digits.length >= 4 ? [{ whatsappNumber: { contains: digits } }] : []),
+      ];
+    }
+
+    const [clients, latestLogs, storedLastMap] = await Promise.all([
+      this.prisma.client.findMany({
+        where,
+        select: {
+          id: true,
+          fullName: true,
+          whatsappNumber: true,
+          email: true,
+          categoryTier: true,
+          communicationConsent: true,
+          createdAt: true,
+        },
+      }),
+      this.prisma.messageLog.findMany({
+        distinct: ['clientId'],
+        orderBy: [{ clientId: 'asc' }, { dispatchedAt: 'desc' }],
+        select: {
+          clientId: true,
+          deliveryStatus: true,
+          dispatchedAt: true,
+          variableValues: true,
+          campaign: {
+            select: {
+              name: true,
+              template: { select: { name: true } },
+            },
+          },
+        },
+      }),
+      this.chatStorage.getLastMessagesMap(),
+    ]);
+
+    const logMap = new Map(latestLogs.map((l) => [l.clientId, l]));
+
+    const enriched = clients.map((c) => {
+      const storedInfo = storedLastMap.get(c.id);
+      const stored = storedInfo?.lastMessage;
+      const unreadCount = storedInfo?.unreadCount || 0;
+      const log = logMap.get(c.id);
+      const storedTs = stored ? new Date(stored.timestamp).getTime() : 0;
+      const logTs = log ? log.dispatchedAt.getTime() : 0;
+
+      let lastMessage: string | null = null;
+      let lastMessageAt: string | null = null;
+      let lastMessageDirection: 'inbound' | 'outbound' | null = null;
+      let lastMessageStatus: string | null = null;
+
+      if (storedTs >= logTs && stored) {
+        lastMessage = stored.body || (stored.filename ? `📎 ${stored.filename}` : '📎 Media');
+        lastMessageAt = stored.timestamp;
+        lastMessageDirection = stored.direction;
+        lastMessageStatus = stored.status;
+      } else if (log) {
+        const vv = (log.variableValues as Record<string, any>) || {};
+        lastMessage =
+          vv.body ||
+          (log.campaign?.template?.name
+            ? `Template: ${log.campaign.template.name}`
+            : log.campaign?.name || 'Template Message');
+        lastMessageAt = log.dispatchedAt.toISOString();
+        lastMessageDirection = 'outbound';
+        lastMessageStatus = String(log.deliveryStatus);
+      }
+
+      return {
+        ...c,
+        lastMessage,
+        lastMessageAt,
+        lastMessageDirection,
+        lastMessageStatus,
+        unreadCount,
+        _sortTs: Math.max(storedTs, logTs),
+      };
+    });
+
+    enriched.sort((a, b) => {
+      if (b._sortTs !== a._sortTs) return b._sortTs - a._sortTs;
+      return a.fullName.localeCompare(b.fullName);
+    });
+
+    const total = enriched.length;
+    const start = (page - 1) * limit;
+    const data = enriched.slice(start, start + limit).map(({ _sortTs, ...rest }) => rest);
+
+    return {
+      data,
+      total,
+      page,
+      limit,
+      hasMore: start + limit < total,
+    };
+  }
+
+  async getClientMessages(clientId: string, limit = 50, before?: string) {
     const client = await this.findOne(clientId);
+    const takeCount = Math.min(200, Math.max(10, limit));
+    const beforeDate = before ? new Date(before) : undefined;
 
     const [storedMessages, campaignLogs] = await Promise.all([
       this.chatStorage.getMessages(clientId),
       this.prisma.messageLog.findMany({
-        where: { clientId },
+        where: {
+          clientId,
+          ...(beforeDate && !isNaN(beforeDate.getTime())
+            ? { dispatchedAt: { lt: beforeDate } }
+            : {}),
+        },
         include: {
           campaign: {
             select: {
@@ -585,15 +724,18 @@ export class ClientsService implements OnModuleInit {
               campaignType: true,
               template: {
                 select: {
+                  id: true,
                   name: true,
                   versions: {
                     orderBy: { versionNumber: 'desc' },
                     take: 1,
                     select: {
+                      id: true,
                       headerText: true,
                       headerType: true,
                       bodyText: true,
                       footerText: true,
+                      buttons: true,
                       variableSchema: true,
                     },
                   },
@@ -602,8 +744,8 @@ export class ClientsService implements OnModuleInit {
             },
           },
         },
-        orderBy: { dispatchedAt: 'asc' },
-        take: 100,
+        orderBy: { dispatchedAt: 'desc' },
+        take: takeCount + 1,
       }),
     ]);
 
@@ -611,13 +753,24 @@ export class ClientsService implements OnModuleInit {
       storedMessages.map((m) => m.wamid).filter(Boolean),
     );
 
-    const items: StoredChatMessage[] = [
-      ...storedMessages,
+    const filteredStored = beforeDate && !isNaN(beforeDate.getTime())
+      ? storedMessages.filter((m) => new Date(m.timestamp).getTime() < beforeDate.getTime())
+      : storedMessages;
+
+    const allMerged: StoredChatMessage[] = [
+      ...filteredStored.map((m) => ({
+        ...m,
+        mediaUrl:
+          m.mediaUrl && m.mediaUrl.startsWith('data:image/')
+            ? undefined
+            : m.mediaUrl,
+      })),
       ...campaignLogs
         .filter((log) => !log.metaMessageId || !storedWamids.has(log.metaMessageId))
         .map((log) => {
           const varValues = (log.variableValues as Record<string, any>) || {};
-          const ver = log.campaign?.template?.versions?.[0];
+          const tmpl = log.campaign?.template;
+          const ver = tmpl?.versions?.[0];
           const rawBody =
             varValues.body ||
             ver?.bodyText ||
@@ -626,8 +779,8 @@ export class ClientsService implements OnModuleInit {
           const headline = ver?.headerText ? `${ver.headerText}\n` : '';
           const schema = (ver?.variableSchema as Record<string, any>) || {};
           const mediaUrl =
-            ver?.headerType === 'IMAGE' && schema.headerMediaUrl
-              ? String(schema.headerMediaUrl)
+            ver?.headerType === 'IMAGE' && schema.headerMediaUrl && tmpl?.id && ver?.id
+              ? `/api/v1/templates/${tmpl.id}/header-image?v=${ver.id}`
               : undefined;
 
           return {
@@ -638,6 +791,9 @@ export class ClientsService implements OnModuleInit {
             mediaUrl,
             mediaType: mediaUrl ? ('image' as const) : undefined,
             campaignType: log.campaign?.campaignType,
+            campaignName: log.campaign?.name || tmpl?.name,
+            footerText: ver?.footerText || undefined,
+            buttons: Array.isArray(ver?.buttons) ? (ver.buttons as any) : undefined,
             status: String(log.deliveryStatus),
             wamid: log.metaMessageId || undefined,
             errorMessage: log.errorMessage || undefined,
@@ -646,8 +802,15 @@ export class ClientsService implements OnModuleInit {
         }),
     ].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
 
+    const hasMore = allMerged.length > takeCount;
+    const items = hasMore ? allMerged.slice(allMerged.length - takeCount) : allMerged;
+
+    if (!before) {
+      void this.chatStorage.markInboundAsRead(clientId);
+    }
+
     // Calculate 24-hour Customer Service Window from latest inbound message
-    const latestInbound = [...items]
+    const latestInbound = [...storedMessages]
       .reverse()
       .find((m) => m.direction === 'inbound');
     let windowOpen = false;
@@ -658,7 +821,7 @@ export class ClientsService implements OnModuleInit {
       windowExpiresAt = new Date(expiresMs).toISOString();
     }
 
-    return { messages: items, windowOpen, windowExpiresAt };
+    return { messages: items, hasMore, windowOpen, windowExpiresAt };
   }
 
   async sendCustomMessage(
@@ -719,6 +882,97 @@ export class ClientsService implements OnModuleInit {
       wamid: result.wamid,
       errorMessage: result.errorMessage,
       mockMode: result.mockMode,
+      item,
+    };
+  }
+
+  async sendApprovedTemplate(clientId: string, templateId: string) {
+    const client = await this.findOne(clientId);
+    if (client.fullName.startsWith('ERASED_')) {
+      throw new BadRequestException('Cannot send template to an anonymized/erased client');
+    }
+    if (!client.whatsappNumber) {
+      throw new BadRequestException('Client does not have a valid WhatsApp number');
+    }
+
+    const template = await this.prisma.messageTemplate.findUnique({
+      where: { id: templateId },
+      include: {
+        versions: { orderBy: { versionNumber: 'desc' }, take: 1 },
+      },
+    });
+    if (!template) {
+      throw new NotFoundException(`Template ${templateId} not found`);
+    }
+    if (template.status !== TemplateStatus.APPROVED) {
+      throw new BadRequestException(
+        `Template "${template.name}" must be APPROVED before sending (current status: ${template.status})`,
+      );
+    }
+
+    const version = template.versions[0];
+    const vSchema = version?.variableSchema as any;
+    const mediaUrl: string | undefined = vSchema?.headerMediaUrl || undefined;
+    const mediaId: string | undefined = version?.headerMediaId || undefined;
+    const recipientName = client.fullName || 'Valued Client';
+
+    const components: any[] = [
+      {
+        type: 'body',
+        parameters: [{ type: 'text', text: recipientName }],
+      },
+    ];
+    if (version?.headerType === 'IMAGE' && (mediaUrl || mediaId)) {
+      components.unshift({
+        type: 'header',
+        parameters: [
+          {
+            type: 'image',
+            image: mediaId ? { id: mediaId, link: mediaUrl } : { link: mediaUrl },
+          },
+        ],
+      });
+    }
+
+    const result = await this.metaAdapter.sendMessage({
+      to: client.whatsappNumber,
+      templateName: template.name,
+      languageCode: template.language || 'en',
+      components,
+    });
+
+    const rawBody = version?.bodyText || `[Template: ${template.name}]`;
+    const renderedBody = rawBody.replace(/\{\{1\}\}/g, recipientName);
+    const headline = version?.headerText ? `${version.headerText}\n` : '';
+    const status = result.success ? 'SENT' : 'FAILED';
+    const cacheableImageUrl =
+      version?.headerType === 'IMAGE' && mediaUrl && version?.id
+        ? `/api/v1/templates/${template.id}/header-image?v=${version.id}`
+        : undefined;
+
+    const item: StoredChatMessage = {
+      id: crypto.randomUUID(),
+      type: 'campaign',
+      direction: 'outbound',
+      body: `${headline}${renderedBody}`,
+      mediaUrl: cacheableImageUrl,
+      mediaType: cacheableImageUrl ? 'image' : undefined,
+      status,
+      wamid: result.wamid,
+      errorMessage: result.errorMessage,
+      campaignType: template.category,
+      campaignName: template.name,
+      footerText: version?.footerText || undefined,
+      buttons: Array.isArray(version?.buttons) ? (version.buttons as any) : undefined,
+      timestamp: new Date().toISOString(),
+    };
+
+    await this.chatStorage.appendMessage(client.id, item);
+
+    return {
+      success: result.success,
+      wamid: result.wamid,
+      errorMessage: result.errorMessage,
       item,
     };
   }

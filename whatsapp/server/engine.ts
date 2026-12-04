@@ -553,6 +553,7 @@ export class EmulatorEngine {
   private readonly broadcastPayloads = new Map<string, BroadcastCreateRequest>();
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly broadcastEmitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly externalizedMediaCache = new Map<string, string>();
 
   constructor(store: StateStore, env: EmulatorEnvConfig) {
     this.store = store;
@@ -561,6 +562,17 @@ export class EmulatorEngine {
     if (loaded && loaded.phoneNumbers && loaded.templates) {
       this.state = loaded;
       this.state.settings.apiKeyConfigured = Boolean(env.apiKey);
+      if (env.webhookUrl) {
+        this.state.settings.webhookUrl = env.webhookUrl;
+        for (const p of this.state.phoneNumbers || []) {
+          if (p.webhookUrl && p.webhookUrl.includes('localhost:3000')) {
+            p.webhookUrl = env.webhookUrl;
+          }
+        }
+      }
+      if (env.webhookSecret) {
+        this.state.settings.webhookSecret = env.webhookSecret;
+      }
       // Seamlessly upgrade Phase 2 persisted files to Phase 3 schema
       if (!Array.isArray(this.state.broadcasts)) this.state.broadcasts = [];
       if (!this.state.failureInjection) {
@@ -577,6 +589,7 @@ export class EmulatorEngine {
         };
       }
       this.state.rateLimitUsage = this.rateLimiter.getSnapshot();
+      this.compactLegacyState();
     } else {
       this.state = createSeedState(env);
       this.applyEnvClientSeeds();
@@ -604,6 +617,44 @@ export class EmulatorEngine {
   private emit(event: ServerWsEvent): void {
     for (const listener of this.listeners) {
       listener(event);
+    }
+  }
+
+  private externalizeDataUrl(url?: string): string | undefined {
+    if (!url || !url.startsWith('data:image/')) return url;
+    const hash = crypto.createHash('sha1').update(url).digest('hex');
+    const cached = this.externalizedMediaCache.get(hash);
+    if (cached) return cached;
+
+    const match = /^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/.exec(url);
+    if (!match) return url;
+
+    const ext = match[1] === 'jpeg' ? 'jpg' : match[1].replace(/\+.*$/, '');
+    const buffer = Buffer.from(match[2], 'base64');
+    const saved = this.store.saveMedia(buffer, ext);
+    const publicUrl = `/api/media/${saved.id}`;
+    this.externalizedMediaCache.set(hash, publicUrl);
+    return publicUrl;
+  }
+
+  private compactLegacyState(): void {
+    let changed = false;
+    for (const tpl of this.state.templates || []) {
+      if (tpl.headerImageUrl && tpl.headerImageUrl.startsWith('data:image/')) {
+        tpl.headerImageUrl = this.externalizeDataUrl(tpl.headerImageUrl);
+        changed = true;
+      }
+    }
+    for (const msgList of Object.values(this.state.messages || {})) {
+      for (const msg of msgList) {
+        if (msg.template?.headerImageUrl && msg.template.headerImageUrl.startsWith('data:image/')) {
+          msg.template.headerImageUrl = this.externalizeDataUrl(msg.template.headerImageUrl);
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      this.persist();
     }
   }
 
@@ -707,7 +758,7 @@ export class EmulatorEngine {
       payload,
     }).then((entry: WebhookLogEntry) => {
       this.state.webhookLogs = [entry, ...this.state.webhookLogs].slice(0, 80);
-      this.persist();
+      this.persistDeferred();
       this.emit({ type: 'webhook:logged', payload: entry });
     });
   }
@@ -1389,7 +1440,7 @@ export class EmulatorEngine {
         language: tpl.language,
         category: tpl.category,
         headerText: tpl.headerText,
-        headerImageUrl: params.templateHeaderImageUrl || tpl.headerImageUrl,
+        headerImageUrl: this.externalizeDataUrl(params.templateHeaderImageUrl || tpl.headerImageUrl),
         renderedBody,
         footerText: tpl.footerText,
         buttons: tpl.buttons,
@@ -1486,11 +1537,7 @@ export class EmulatorEngine {
     if (chat.archived) chat.archived = false;
 
     this.trackConversationBilling(chat, resolvedCategory, message.id);
-    if (params.deferPersist) {
-      this.persistDeferred();
-    } else {
-      this.persist();
-    }
+    this.persistDeferred();
     this.emit({ type: 'message:created', payload: { chatId: chat.id, message, chat } });
 
     if (params.broadcastId && directContact) {
@@ -1501,7 +1548,7 @@ export class EmulatorEngine {
     }
 
     // Immediate transition: queued -> sent
-    this.updateMessageReceipt(message.id, 'sent', undefined, params.deferPersist);
+    this.updateMessageReceipt(message.id, 'sent', undefined, true);
 
     if (!params.skipLifecycleTimers) {
       const timing = directContact?.receiptTiming;
@@ -2057,7 +2104,7 @@ export class EmulatorEngine {
         category: input.category || target.category,
         status: input.status || target.status,
         headerText: input.headerText ?? target.headerText,
-        headerImageUrl: input.headerImageUrl ?? target.headerImageUrl,
+        headerImageUrl: this.externalizeDataUrl(input.headerImageUrl) ?? target.headerImageUrl,
         bodyText: input.bodyText ?? target.bodyText,
         footerText: input.footerText ?? target.footerText,
         buttons: input.buttons || target.buttons,
@@ -2079,7 +2126,7 @@ export class EmulatorEngine {
       category: input.category,
       status: input.status || 'PENDING',
       headerText: input.headerText?.trim() || undefined,
-      headerImageUrl: input.headerImageUrl?.trim() || undefined,
+      headerImageUrl: this.externalizeDataUrl(input.headerImageUrl?.trim()) || undefined,
       bodyText: input.bodyText.trim(),
       footerText: input.footerText?.trim() || undefined,
       buttons: input.buttons || [],

@@ -101,30 +101,30 @@ export class AutomationService {
 
   private async executeBirthdayWorkflow() {
     const targetDate = getISTDateMMDD();
-    let clients = await this.prisma.$queryRaw<
+    const year = getISTYear();
+    const isLeapYear = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+    const matchDates = targetDate === '02-28' && !isLeapYear ? ['02-28', '02-29'] : [targetDate];
+
+    const clients = await this.prisma.$queryRaw<
       Array<{ id: string; full_name: string; whatsapp_number: string }>
     >`
       SELECT id, full_name, whatsapp_number
       FROM clients
-      WHERE TO_CHAR(date_of_birth, 'MM-DD') = ${targetDate}
+      WHERE date_of_birth IS NOT NULL
+        AND TO_CHAR(date_of_birth, 'MM-DD') = ANY(${matchDates})
         AND communication_consent = 'OPTED_IN'
         AND deleted_at IS NULL
         AND account_status = 'ACTIVE'
     `;
 
-    // Resilient fallback for SIT / demo: if none match target date, pick top opted-in clients with DOB
     if (clients.length === 0) {
-      clients = await this.prisma.$queryRaw<
-        Array<{ id: string; full_name: string; whatsapp_number: string }>
-      >`
-        SELECT id, full_name, whatsapp_number
-        FROM clients
-        WHERE date_of_birth IS NOT NULL
-          AND communication_consent = 'OPTED_IN'
-          AND deleted_at IS NULL
-          AND account_status = 'ACTIVE'
-        LIMIT 3
-      `;
+      return {
+        workflowId: '01-birthday-automation',
+        triggeredAt: new Date().toISOString(),
+        status: 'SKIPPED',
+        recipientCount: 0,
+        message: `No opted-in clients have a birthday on ${targetDate} IST.`,
+      };
     }
 
     let template = await this.prisma.messageTemplate.findFirst({

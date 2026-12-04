@@ -8,13 +8,13 @@ import { ClientImportPage } from './routes/clients/import';
 import { ClientDetailPage } from './routes/clients/$clientId';
 import { TemplatesPage } from './routes/templates';
 import { TemplateDetailPage } from './routes/templates/$templateId';
-import { MediaPage } from './routes/media';
 import { CampaignsPage } from './routes/campaigns';
 import { CampaignCreatePage } from './routes/campaigns/new';
 import { CampaignDetailPage } from './routes/campaigns/$campaignId';
 import { BillingPage } from './routes/billing';
 import { AnalyticsPage } from './routes/analytics';
 import { CustomMessagesPage } from './routes/messages';
+import { BirthdayWishesPage } from './routes/birthdays';
 import { SettingsPage } from './routes/settings';
 import { AuditPage } from './routes/audit';
 import { useAuthStore } from './stores/auth.store';
@@ -48,12 +48,12 @@ export const AppRoutes: React.FC = () => {
         <Route path="/clients/:clientId" element={<ClientDetailPage />} />
         <Route path="/templates" element={<TemplatesPage />} />
         <Route path="/templates/:templateId" element={<TemplateDetailPage />} />
-        <Route path="/media" element={<MediaPage />} />
         <Route path="/campaigns" element={<CampaignsPage />} />
         <Route path="/campaigns/new" element={<CampaignCreatePage />} />
         <Route path="/campaigns/:campaignId" element={<CampaignDetailPage />} />
         <Route path="/billing" element={<BillingPage />} />
         <Route path="/messages" element={<CustomMessagesPage />} />
+        <Route path="/birthdays" element={<BirthdayWishesPage />} />
         <Route path="/settings" element={<SettingsPage />} />
 
         {/* Super Admin Exclusive Views */}

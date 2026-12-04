@@ -28,24 +28,47 @@ interface PendingCampaign {
   createdAt: string;
 }
 
+interface PendingTemplate {
+  id: string;
+  name: string;
+  category: string;
+  language: string;
+  status: string;
+  bodyText?: string;
+  createdAt: string;
+}
+
 export const AdminDashboard: React.FC = () => {
   const [pendingCampaigns, setPendingCampaigns] = useState<PendingCampaign[]>([]);
+  const [pendingTemplates, setPendingTemplates] = useState<PendingTemplate[]>([]);
   const [loading, setLoading] = useState(true);
   const [clientStats, setClientStats] = useState({ total: 0, optedIn: 0, optedOut: 0 });
   const [selectedCampaign, setSelectedCampaign] = useState<{ id: string; action: 'approve' | 'reject' } | null>(null);
+  const [selectedTemplate, setSelectedTemplate] = useState<{ id: string; name: string; action: 'approve' | 'reject' } | null>(null);
   const [isQueuePaused, setIsQueuePaused] = useState(false);
 
   const fetchAdminData = async () => {
     try {
       setLoading(true);
-      const [campaignsRes, statsRes] = await Promise.allSettled([
+      const [campaignsRes, templatesRes, statsRes, queueRes] = await Promise.allSettled([
         apiClient.get('/campaigns?status=PENDING_APPROVAL'),
+        apiClient.get('/templates?status=PENDING_APPROVAL'),
         apiClient.get('/clients/stats'),
+        apiClient.get('/campaigns/queue/status'),
       ]);
+
+      if (queueRes.status === 'fulfilled') {
+        setIsQueuePaused(Boolean(queueRes.value.data?.paused));
+      }
 
       if (campaignsRes.status === 'fulfilled') {
         const cData = campaignsRes.value.data;
         setPendingCampaigns(Array.isArray(cData) ? cData : cData.data || []);
+      }
+
+      if (templatesRes.status === 'fulfilled') {
+        const tData = templatesRes.value.data;
+        setPendingTemplates(Array.isArray(tData) ? tData : tData.data || []);
       }
 
       if (statsRes.status === 'fulfilled') {
@@ -87,12 +110,39 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  const toggleQueue = () => {
-    setIsQueuePaused(!isQueuePaused);
-    if (!isQueuePaused) {
-      toast.warning('Queue Paused', 'BullMQ campaign-messages worker paused across all instances');
-    } else {
-      toast.success('Queue Resumed', 'Message dispatch resumed at 80 msg/sec limit');
+  const handleConfirmTemplateAction = async () => {
+    if (!selectedTemplate) return;
+    const { id, name, action } = selectedTemplate;
+
+    try {
+      if (action === 'approve') {
+        await apiClient.post(`/templates/${id}/approve`);
+        toast.success('Template Approved', `${name} is now approved and active for WhatsApp broadcasting`);
+      } else {
+        await apiClient.post(`/templates/${id}/reject`, { reason: 'Rejected during compliance review' });
+        toast.warning('Template Rejected', `${name} was rejected and cannot be broadcast`);
+      }
+      fetchAdminData();
+    } catch (err: any) {
+      toast.error('Template Action Failed', err.response?.data?.message || err.message);
+    } finally {
+      setSelectedTemplate(null);
+    }
+  };
+
+  const toggleQueue = async () => {
+    try {
+      if (!isQueuePaused) {
+        await apiClient.post('/campaigns/queue/pause');
+        setIsQueuePaused(true);
+        toast.warning('Queue Paused', 'BullMQ campaign-messages worker paused across all instances');
+      } else {
+        await apiClient.post('/campaigns/queue/resume');
+        setIsQueuePaused(false);
+        toast.success('Queue Resumed', 'Message dispatch resumed at 80 msg/sec limit');
+      }
+    } catch (err: any) {
+      toast.error('Queue Action Failed', err.response?.data?.message || err.message);
     }
   };
 
@@ -200,9 +250,9 @@ export const AdminDashboard: React.FC = () => {
       {/* KPI Stats (Real Data) */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
         <StatsCard
-          title="Campaigns Awaiting Approval"
-          value={pendingCampaigns.length}
-          subtitle="Mandatory SEBI supervisor check"
+          title="Awaiting Approval"
+          value={pendingCampaigns.length + pendingTemplates.length}
+          subtitle={`${pendingCampaigns.length} campaigns • ${pendingTemplates.length} templates`}
           icon={<Clock className="w-5 h-5" />}
           color="amber"
         />
@@ -254,7 +304,78 @@ export const AdminDashboard: React.FC = () => {
         />
       </div>
 
-      {/* Confirmation Dialog */}
+      {/* Template Approval Queue */}
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">Templates Pending Meta &amp; Compliance Approval</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              New interactive templates must be approved before they can be broadcast to clients
+            </p>
+          </div>
+          <span className="text-xs font-semibold px-2.5 py-1 bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-full">
+            {pendingTemplates.length} Require Review
+          </span>
+        </div>
+
+        <DataTable
+          columns={[
+            {
+              key: 'name',
+              header: 'Template Name',
+              render: (t: PendingTemplate) => (
+                <div>
+                  <p className="font-mono text-sm font-semibold text-slate-900 dark:text-white">{t.name}</p>
+                  {t.bodyText && (
+                    <p className="text-xs text-slate-400 dark:text-slate-500 truncate max-w-md">{t.bodyText}</p>
+                  )}
+                </div>
+              ),
+            },
+            {
+              key: 'category',
+              header: 'Meta Category',
+              render: (t: PendingTemplate) => (
+                <Badge variant={t.category === 'MARKETING' ? 'purple' : 'info'}>{t.category}</Badge>
+              ),
+            },
+            {
+              key: 'language',
+              header: 'Language',
+              render: (t: PendingTemplate) => (
+                <span className="text-xs font-mono text-slate-600 dark:text-slate-300">{t.language}</span>
+              ),
+            },
+            {
+              key: 'actions',
+              header: 'Decision',
+              render: (t: PendingTemplate) => (
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setSelectedTemplate({ id: t.id, name: t.name, action: 'approve' })}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 bg-gradient-to-r from-emerald-600 to-emerald-500 hover:from-emerald-500 hover:to-emerald-400 text-white rounded-full text-xs font-semibold shadow-xs transition-all active:scale-[0.98] cursor-pointer"
+                  >
+                    <CheckCircle className="w-3.5 h-3.5" /> Approve
+                  </button>
+                  <button
+                    onClick={() => setSelectedTemplate({ id: t.id, name: t.name, action: 'reject' })}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/20 rounded-full text-xs font-semibold transition-all active:scale-[0.98] cursor-pointer"
+                  >
+                    <XCircle className="w-3.5 h-3.5" /> Reject
+                  </button>
+                </div>
+              ),
+            },
+          ]}
+          data={pendingTemplates}
+          loading={loading}
+          total={pendingTemplates.length}
+          emptyTitle="No Pending Templates"
+          emptySubtitle="All submitted WhatsApp templates have been reviewed."
+        />
+      </div>
+
+      {/* Confirmation Dialogs */}
       <ConfirmDialog
         isOpen={Boolean(selectedCampaign)}
         onClose={() => setSelectedCampaign(null)}
@@ -267,6 +388,19 @@ export const AdminDashboard: React.FC = () => {
         }
         confirmLabel={selectedCampaign?.action === 'approve' ? 'Approve & Dispatch' : 'Reject Campaign'}
         variant={selectedCampaign?.action === 'approve' ? 'primary' : 'danger'}
+      />
+      <ConfirmDialog
+        isOpen={Boolean(selectedTemplate)}
+        onClose={() => setSelectedTemplate(null)}
+        onConfirm={handleConfirmTemplateAction}
+        title={selectedTemplate?.action === 'approve' ? 'Approve Template' : 'Reject Template'}
+        message={
+          selectedTemplate?.action === 'approve'
+            ? `Approve "${selectedTemplate?.name}" and sync it to WhatsApp for outbound broadcasting?`
+            : `Reject "${selectedTemplate?.name}"? It will remain blocked from broadcasting.`
+        }
+        confirmLabel={selectedTemplate?.action === 'approve' ? 'Approve Template' : 'Reject Template'}
+        variant={selectedTemplate?.action === 'approve' ? 'primary' : 'danger'}
       />
     </div>
   );

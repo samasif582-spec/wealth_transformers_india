@@ -10,8 +10,11 @@ import {
   HttpCode,
   HttpStatus,
   ParseUUIDPipe,
+  Res,
 } from '@nestjs/common';
+import { Response } from 'express';
 import { UserRole } from '@prisma/client';
+import { Public } from '../common/decorators/public.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -58,6 +61,21 @@ export class TemplatesController {
     return this.templatesService.findAll(filters);
   }
 
+  @Get(':id/header-image')
+  @Public()
+  async getHeaderImage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
+    const img = await this.templatesService.getHeaderImage(id);
+    if (img.redirectUrl) {
+      return res.redirect(img.redirectUrl);
+    }
+    res.setHeader('Content-Type', img.mimeType || 'image/png');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(img.buffer);
+  }
+
   @Get(':id')
   @Roles(UserRole.Admin)
   @HttpCode(HttpStatus.OK)
@@ -76,10 +94,27 @@ export class TemplatesController {
   }
 
   @Post(':id/submit')
-  @Roles(UserRole.Admin)
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
   @HttpCode(HttpStatus.OK)
   submitForApproval(@Param('id', ParseUUIDPipe) id: string) {
     return this.templatesService.submitForApproval(id);
+  }
+
+  @Post(':id/approve')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  approve(@Param('id', ParseUUIDPipe) id: string) {
+    return this.templatesService.approve(id);
+  }
+
+  @Post(':id/reject')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  reject(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body('reason') reason?: string,
+  ) {
+    return this.templatesService.reject(id, reason || 'Rejected during supervisory review');
   }
 
   @Post(':id/sync-quality')

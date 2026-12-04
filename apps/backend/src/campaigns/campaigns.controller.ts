@@ -9,7 +9,9 @@ import {
   HttpCode,
   HttpStatus,
   ParseUUIDPipe,
+  Res,
 } from '@nestjs/common';
+import { Response } from 'express';
 import { UserRole, CampaignStatus, CampaignType } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -17,12 +19,16 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { JwtPayload } from '../auth/auth.service';
 import { CampaignsService } from './campaigns.service';
+import { CampaignArchiveService } from './campaign-archive.service';
 import { CreateCampaignDto } from './dto/create-campaign.dto';
 
 @Controller('campaigns')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class CampaignsController {
-  constructor(private readonly campaignsService: CampaignsService) {}
+  constructor(
+    private readonly campaignsService: CampaignsService,
+    private readonly archiveService: CampaignArchiveService,
+  ) {}
 
   @Get()
   @Roles(UserRole.Super_Admin, UserRole.Admin)
@@ -35,6 +41,64 @@ export class CampaignsController {
     @Query('search') search?: string,
   ) {
     return this.campaignsService.findAll({ page, limit, status, type, search });
+  }
+
+  @Get('queue/status')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  getQueueStatus() {
+    return this.campaignsService.getQueueStatus();
+  }
+
+  @Post('queue/pause')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  pauseQueue() {
+    return this.campaignsService.pauseQueue();
+  }
+
+  @Post('queue/resume')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  resumeQueue() {
+    return this.campaignsService.resumeQueue();
+  }
+
+  @Post('jobs/export')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  startExportJob(@Body('ids') ids: string[]) {
+    return this.archiveService.startExportJob(ids);
+  }
+
+  @Post('jobs/delete')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  startDeleteJob(@Body('ids') ids: string[]) {
+    return this.archiveService.startDeleteJob(ids);
+  }
+
+  @Post('jobs/backup-delete')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  startBackupAndDeleteJob(@Body('ids') ids: string[]) {
+    return this.archiveService.startBackupAndDeleteJob(ids);
+  }
+
+  @Get('jobs/:jobId')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  getJobStatus(@Param('jobId', ParseUUIDPipe) jobId: string) {
+    return this.archiveService.getJobStatus(jobId);
+  }
+
+  @Get('jobs/:jobId/download')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  downloadJobZip(@Param('jobId', ParseUUIDPipe) jobId: string, @Res() res: Response) {
+    const { buffer, filename } = this.archiveService.getJobZip(jobId);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.send(buffer);
   }
 
   @Get(':id')

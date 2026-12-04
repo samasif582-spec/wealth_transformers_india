@@ -2,7 +2,7 @@ import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { useAuthStore } from '../stores/auth.store';
 
 const getApiBaseUrl = (): string => {
-  const raw = (import.meta.env.VITE_API_BASE_URL as string) || 'http://localhost:3000/api/v1';
+  const raw = (import.meta.env.VITE_API_BASE_URL as string) || 'http://127.0.0.1:3000/api/v1';
   const clean = raw.trim().replace(/\/+$/, '');
   return clean.endsWith('/api/v1') ? clean : `${clean}/api/v1`;
 };

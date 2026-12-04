@@ -14,6 +14,8 @@ export interface StateStore {
 export class FileStateStore implements StateStore {
   private readonly dataFile: string;
   private readonly mediaDir: string;
+  private writeInFlight = false;
+  private pendingState: EmulatorState | null = null;
 
   constructor(dataFile: string, mediaDir: string) {
     this.dataFile = dataFile;
@@ -36,29 +38,34 @@ export class FileStateStore implements StateStore {
   }
 
   save(state: EmulatorState): void {
-    this.ensureDirs();
-    const tmpFile = `${this.dataFile}.tmp`;
-    const payload = JSON.stringify(state, null, 2);
+    this.pendingState = state;
+    if (this.writeInFlight) return;
+    void this.flushAsync();
+  }
+
+  private async flushAsync(): Promise<void> {
+    this.writeInFlight = true;
     try {
-      fs.writeFileSync(tmpFile, payload, 'utf-8');
-      try {
-        fs.renameSync(tmpFile, this.dataFile);
-      } catch (err: any) {
-        // Fallback for Windows file locks / EPERM race condition
-        fs.copyFileSync(tmpFile, this.dataFile);
+      while (this.pendingState) {
+        const snapshot = this.pendingState;
+        this.pendingState = null;
+        this.ensureDirs();
+        const tmpFile = `${this.dataFile}.tmp`;
+        const payload = JSON.stringify(snapshot);
         try {
-          fs.unlinkSync(tmpFile);
+          await fs.promises.writeFile(tmpFile, payload, 'utf-8');
+          try {
+            await fs.promises.rename(tmpFile, this.dataFile);
+          } catch {
+            await fs.promises.copyFile(tmpFile, this.dataFile);
+            await fs.promises.unlink(tmpFile).catch(() => {});
+          }
         } catch {
-          // ignore cleanup failure
+          await fs.promises.writeFile(this.dataFile, payload, 'utf-8').catch(() => {});
         }
       }
-    } catch {
-      // Last-ditch direct write
-      try {
-        fs.writeFileSync(this.dataFile, payload, 'utf-8');
-      } catch {
-        // Ignore file lock during heavy burst
-      }
+    } finally {
+      this.writeInFlight = false;
     }
   }
 

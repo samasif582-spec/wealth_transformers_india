@@ -12,11 +12,18 @@ import {
   Search,
   Filter,
   RefreshCw,
+  X,
+  Download,
+  Trash2,
+  Archive,
+  CheckCircle2,
 } from 'lucide-react';
 import { DataTable, Column } from '../../components/ui/DataTable';
 import { Badge } from '../../components/ui/Badge';
 import { StatsCard } from '../../components/ui/StatsCard';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { Modal } from '../../components/ui/Modal';
 import { toast } from '../../components/ui/useToast';
 import { useAuthStore } from '../../stores/auth.store';
 import { apiClient } from '../../lib/api-client';
@@ -45,22 +52,64 @@ export const CampaignsPage: React.FC = () => {
   const { user } = useAuthStore();
   const [campaigns, setCampaigns] = useState<CampaignRow[]>([]);
   const [totalCount, setTotalCount] = useState<number>(0);
+  const [optedInReach, setOptedInReach] = useState<number>(0);
+  const [pendingApprovalCount, setPendingApprovalCount] = useState<number>(0);
+  const [page, setPage] = useState<number>(1);
+  const [dispatchingId, setDispatchingId] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('ALL');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [confirmAction, setConfirmAction] = useState<{
+    mode: 'DELETE' | 'BACKUP_DELETE';
+    ids: string[];
+  } | null>(null);
+  const [activeJob, setActiveJob] = useState<{
+    jobId: string;
+    type: 'EXPORT' | 'DELETE' | 'BACKUP_DELETE';
+    status: 'RUNNING' | 'COMPLETED' | 'FAILED';
+    percent: number;
+    currentStep: string;
+    processedCount: number;
+    totalCount: number;
+    freedRows: number;
+    downloadReady: boolean;
+    filename: string;
+    error?: string;
+  } | null>(null);
+  const [downloadingZip, setDownloadingZip] = useState(false);
 
   const fetchCampaigns = async () => {
     try {
       setLoading(true);
-      const params: any = { limit: 50 };
+      const params: any = { page, limit: 20 };
       if (search.trim()) params.search = search.trim();
       if (typeFilter !== 'ALL') params.type = typeFilter;
 
-      const res = await apiClient.get('/campaigns', { params });
-      const cData = res.data;
-      const list: CampaignRow[] = Array.isArray(cData) ? cData : cData.data || [];
-      setCampaigns(list);
-      setTotalCount(cData.total ?? list.length);
+      const [campRes, statsRes, pendingRes] = await Promise.allSettled([
+        apiClient.get('/campaigns', { params }),
+        apiClient.get('/clients/stats'),
+        apiClient.get('/campaigns', { params: { status: 'PENDING_APPROVAL', limit: 1 } }),
+      ]);
+
+      if (campRes.status === 'fulfilled') {
+        const cData = campRes.value.data;
+        const list: CampaignRow[] = Array.isArray(cData) ? cData : cData.data || [];
+        setCampaigns(list);
+        setTotalCount(cData.total ?? list.length);
+      }
+
+      if (statsRes.status === 'fulfilled') {
+        const s = statsRes.value.data;
+        setOptedInReach(s.optedIn ?? s.opted_in ?? 0);
+      }
+
+      if (pendingRes.status === 'fulfilled') {
+        const pData = pendingRes.value.data;
+        setPendingApprovalCount(
+          pData.total ?? (Array.isArray(pData) ? pData.length : pData.data?.length || 0),
+        );
+      }
     } catch (err: any) {
       toast.error('Query Failed', err.message || 'Could not fetch campaigns');
     } finally {
@@ -73,7 +122,7 @@ export const CampaignsPage: React.FC = () => {
       fetchCampaigns();
     }, 300);
     return () => clearTimeout(timer);
-  }, [search, typeFilter]);
+  }, [search, typeFilter, page]);
 
   const togglePause = async (campaign: CampaignRow) => {
     try {
@@ -91,25 +140,146 @@ export const CampaignsPage: React.FC = () => {
   };
 
   const handleDispatch = async (id: string) => {
+    if (dispatchingId === id) return;
     try {
+      setDispatchingId(id);
       await apiClient.post(`/campaigns/${id}/send`);
       toast.success('Campaign Dispatched', 'Messages enqueued to BullMQ queue');
       fetchCampaigns();
     } catch (err: any) {
       toast.error('Dispatch Failed', err.response?.data?.message || err.message);
+    } finally {
+      setDispatchingId(null);
     }
   };
+
+  const downloadJobZip = async (jobId: string, filename?: string) => {
+    try {
+      setDownloadingZip(true);
+      const res = await apiClient.get(`/campaigns/jobs/${jobId}/download`, {
+        responseType: 'blob',
+      });
+      const blobUrl = URL.createObjectURL(new Blob([res.data], { type: 'application/zip' }));
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename || 'campaigns-backup.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+    } catch (err: any) {
+      toast.error('Download Failed', err.response?.data?.message || err.message);
+    } finally {
+      setDownloadingZip(false);
+    }
+  };
+
+  const startJob = async (
+    mode: 'EXPORT' | 'DELETE' | 'BACKUP_DELETE',
+    ids: string[],
+  ) => {
+    try {
+      const endpoint =
+        mode === 'EXPORT'
+          ? '/campaigns/jobs/export'
+          : mode === 'DELETE'
+          ? '/campaigns/jobs/delete'
+          : '/campaigns/jobs/backup-delete';
+
+      const startRes = await apiClient.post<{ jobId: string }>(endpoint, { ids });
+      const jobId = startRes.data.jobId;
+      let autoDownloaded = false;
+
+      setActiveJob({
+        jobId,
+        type: mode,
+        status: 'RUNNING',
+        percent: 5,
+        currentStep: 'Initializing job...',
+        processedCount: 0,
+        totalCount: ids.length,
+        freedRows: 0,
+        downloadReady: false,
+        filename: 'campaigns-backup.zip',
+      });
+
+      const poll = async () => {
+        try {
+          const stRes = await apiClient.get(`/campaigns/jobs/${jobId}`);
+          const job = stRes.data;
+          setActiveJob(job);
+
+          if (job.downloadReady && !autoDownloaded) {
+            autoDownloaded = true;
+            void downloadJobZip(jobId, job.filename);
+          }
+
+          if (job.status === 'RUNNING') {
+            setTimeout(poll, 300);
+          } else {
+            if (job.status === 'COMPLETED') {
+              setSelectedIds(new Set());
+              fetchCampaigns();
+            } else if (job.status === 'FAILED') {
+              toast.error('Job Failed', job.error || 'Operation failed');
+            }
+          }
+        } catch (err: any) {
+          toast.error('Progress Error', err.message);
+        }
+      };
+
+      setTimeout(poll, 250);
+    } catch (err: any) {
+      toast.error('Operation Blocked', err.response?.data?.message || err.message);
+    }
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (campaigns.length > 0 && selectedIds.size === campaigns.length) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(campaigns.map((c) => c.id)));
+    }
+  };
+
+  const isActiveCampaignStatus = (status: string) =>
+    ['EXECUTING', 'RUNNING', 'SENDING', 'QUEUED'].includes(status);
 
   const activeCount = campaigns.filter(
     (c) => c.status === 'RUNNING' || c.status === 'EXECUTING' || c.status === 'APPROVED',
   ).length;
-  const pendingCount = campaigns.filter((c) => c.status === 'PENDING_APPROVAL').length;
-  const totalAudience = campaigns.reduce(
-    (acc, c) => acc + (c.resolvedRecipientCount || c._count?.recipients || 0),
-    0,
-  );
 
   const columns: Column<CampaignRow>[] = [
+    {
+      key: 'select',
+      header: (
+        <input
+          type="checkbox"
+          checked={campaigns.length > 0 && selectedIds.size === campaigns.length}
+          onChange={toggleSelectAll}
+          className="w-4 h-4 accent-[#0071E3] cursor-pointer"
+          title="Select all on page"
+        />
+      ) as any,
+      render: (c) => (
+        <input
+          type="checkbox"
+          checked={selectedIds.has(c.id)}
+          onChange={() => toggleSelect(c.id)}
+          className="w-4 h-4 accent-[#0071E3] cursor-pointer"
+        />
+      ),
+    },
     {
       key: 'name',
       header: 'Campaign & Template',
@@ -183,13 +353,26 @@ export const CampaignsPage: React.FC = () => {
       className: 'text-right',
       render: (c) => (
         <div className="flex items-center justify-end gap-2">
-          {c.status === 'APPROVED' && (
+          {(c.status === 'APPROVED' ||
+            (c.status === 'DRAFT' &&
+              c.campaignType !== 'PROMOTIONAL' &&
+              c.campaignType !== 'FESTIVAL')) && (
             <button
               onClick={() => handleDispatch(c.id)}
-              className="apple-btn-primary"
+              disabled={dispatchingId === c.id}
+              className="apple-btn-primary flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
               title="Dispatch to Audience"
             >
-              <Send className="w-3 h-3" /> Send
+              <Send className="w-3 h-3" /> {dispatchingId === c.id ? 'Sending...' : 'Send'}
+            </button>
+          )}
+          {c.status === 'PENDING_APPROVAL' && (
+            <button
+              onClick={() => navigate('/dashboard')}
+              className="text-[11px] font-semibold px-3 py-1.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/25 hover:bg-amber-500/20 transition-colors cursor-pointer"
+              title="Review on Dashboard"
+            >
+              Awaiting Admin
             </button>
           )}
           {(c.status === 'RUNNING' || c.status === 'EXECUTING' || c.status === 'PAUSED') && (
@@ -207,6 +390,27 @@ export const CampaignsPage: React.FC = () => {
             className="apple-btn-secondary"
           >
             <Eye className="w-3.5 h-3.5" /> Details
+          </button>
+          <button
+            type="button"
+            onClick={() => startJob('EXPORT', [c.id])}
+            className="p-2 rounded-full border border-black/[0.08] dark:border-white/[0.1] hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+            title="Export ZIP Backup (PDF, Excel, CSV)"
+          >
+            <Download className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={isActiveCampaignStatus(c.status)}
+            onClick={() => setConfirmAction({ mode: 'DELETE', ids: [c.id] })}
+            className="p-2 rounded-full border border-rose-500/20 text-rose-500 hover:bg-rose-500/10 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            title={
+              isActiveCampaignStatus(c.status)
+                ? 'Cannot delete an active broadcast'
+                : 'Delete & cleanup storage'
+            }
+          >
+            <Trash2 className="w-3.5 h-3.5" />
           </button>
         </div>
       ),
@@ -234,9 +438,15 @@ export const CampaignsPage: React.FC = () => {
           </button>
           <Link
             to="/templates"
-            className="apple-btn-primary"
+            className="apple-btn-secondary flex items-center gap-1.5"
           >
-            <Send className="w-4 h-4" /> 1-Click Broadcast from Templates
+            Templates
+          </Link>
+          <Link
+            to="/campaigns/new"
+            className="apple-btn-primary flex items-center gap-1.5"
+          >
+            <Plus className="w-4 h-4" /> New Broadcast
           </Link>
         </div>
       </div>
@@ -252,7 +462,7 @@ export const CampaignsPage: React.FC = () => {
         />
         <StatsCard
           title="Target Audience Reach"
-          value={loading ? '...' : totalAudience.toLocaleString()}
+          value={loading ? '...' : optedInReach.toLocaleString()}
           change="Opted-in only (P1)"
           changeType="positive"
           icon={<CheckCircle className="w-5 h-5" />}
@@ -260,15 +470,27 @@ export const CampaignsPage: React.FC = () => {
         />
         <StatsCard
           title="Supervisory Approvals"
-          value={loading ? '...' : pendingCount.toString()}
+          value={loading ? '...' : pendingApprovalCount.toString()}
           subtitle="Pending admin review"
           icon={<Clock className="w-5 h-5" />}
           color="amber"
         />
         <StatsCard
           title="SEBI Risk Compliance"
-          value="100.0%"
-          subtitle="Mandatory footers enforced"
+          value={
+            loading
+              ? '...'
+              : campaigns.length === 0
+              ? '100.0%'
+              : `${(
+                  (campaigns.filter(
+                    (c) => c.status !== 'REJECTED' && Boolean(c.template?.id),
+                  ).length /
+                    campaigns.length) *
+                  100
+                ).toFixed(1)}%`
+          }
+          subtitle="Verified templates & footers"
           icon={<CheckCircle className="w-5 h-5" />}
           color="purple"
         />
@@ -281,33 +503,230 @@ export const CampaignsPage: React.FC = () => {
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
             placeholder="Search campaigns by name..."
-            className="w-full pl-10 pr-4 py-2 text-sm border border-black/10 dark:border-white/10 rounded-[14px] focus:outline-none focus:ring-2 focus:ring-blue-500/20 bg-black/[0.02] dark:bg-white/[0.04] text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500"
+            className="w-full pl-10 pr-8 py-2 text-sm border border-black/10 dark:border-white/10 rounded-[14px] focus:outline-none focus:ring-2 focus:ring-blue-500/20 bg-black/[0.02] dark:bg-white/[0.04] text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setPage(1);
+              }}
+              className="absolute right-2.5 top-2.5 p-0.5 rounded-full text-slate-400 hover:text-slate-600 cursor-pointer"
+              title="Clear search"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
         <div className="w-full md:w-auto">
           <SegmentedControl
             value={typeFilter}
-            onChange={setTypeFilter}
+            onChange={(val) => {
+              setTypeFilter(val);
+              setPage(1);
+            }}
             options={[
               { value: 'ALL', label: 'All' },
               { value: 'PROMOTIONAL', label: 'Promotional' },
               { value: 'FESTIVAL', label: 'Festival' },
               { value: 'BIRTHDAY', label: 'Birthday' },
+              { value: 'ANNOUNCEMENT', label: 'Announcement' },
             ]}
           />
         </div>
       </div>
 
+      {/* Bulk Action Bar */}
+      {selectedIds.size > 0 && (
+        <div className="apple-glass rounded-[20px] px-4 py-3 flex flex-wrap items-center justify-between gap-3 border border-[#0071E3]/25">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-white">
+            <span className="px-2.5 py-0.5 rounded-full bg-[#0071E3] text-white">
+              {selectedIds.size} selected
+            </span>
+            <span>Choose a backup or storage cleanup action:</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => startJob('EXPORT', Array.from(selectedIds))}
+              className="apple-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" /> Export ZIP
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setConfirmAction({ mode: 'BACKUP_DELETE', ids: Array.from(selectedIds) })
+              }
+              className="apple-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Archive className="w-3.5 h-3.5" /> Backup &amp; Delete
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setConfirmAction({ mode: 'DELETE', ids: Array.from(selectedIds) })
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/25 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Delete
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="p-1.5 rounded-full text-slate-400 hover:text-slate-600 cursor-pointer"
+              title="Clear selection"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Table */}
       <DataTable
         columns={columns}
         data={campaigns}
+        loading={loading}
         total={totalCount}
+        page={page}
+        limit={20}
+        onPageChange={setPage}
         emptyTitle="No campaigns found"
         emptySubtitle="Create your first campaign with verified Meta templates."
       />
+
+      {/* Delete / Backup & Delete Confirmation */}
+      <ConfirmDialog
+        isOpen={Boolean(confirmAction)}
+        onClose={() => setConfirmAction(null)}
+        onConfirm={() => {
+          if (!confirmAction) return;
+          const { mode, ids } = confirmAction;
+          setConfirmAction(null);
+          void startJob(mode, ids);
+        }}
+        title={
+          confirmAction?.mode === 'BACKUP_DELETE'
+            ? 'Backup to ZIP & Cleanup Storage'
+            : 'Permanently Delete Campaign(s)'
+        }
+        message={
+          confirmAction?.mode === 'BACKUP_DELETE'
+            ? `This will first export ${confirmAction.ids.length} campaign(s) (PDF, Excel, CSV, JSON) into a compressed ZIP archive, and then permanently delete their DB logs, recipients, and chat references.`
+            : `Permanently delete ${confirmAction?.ids.length || 0} campaign(s) and their MessageLog / recipient records? Active sending/queued campaigns are automatically blocked.`
+        }
+        confirmLabel={
+          confirmAction?.mode === 'BACKUP_DELETE' ? 'Backup & Delete' : 'Delete Permanently'
+        }
+        variant="danger"
+      />
+
+      {/* Real Dynamic Export / Cleanup Progress Modal */}
+      <Modal
+        isOpen={Boolean(activeJob)}
+        onClose={() => {
+          if (activeJob?.status !== 'RUNNING') setActiveJob(null);
+        }}
+        title={
+          activeJob?.type === 'EXPORT'
+            ? 'Exporting Campaign ZIP Backup'
+            : activeJob?.type === 'BACKUP_DELETE'
+            ? 'Backup & Storage Cleanup'
+            : 'Storage Cleanup Progress'
+        }
+        description="Live backend progress for archive generation and database cleanup."
+        size="md"
+      >
+        {activeJob && (
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="text-slate-700 dark:text-slate-200 truncate pr-2">
+                  {activeJob.currentStep}
+                </span>
+                <span className="font-mono text-[#0071E3] dark:text-[#0A84FF] shrink-0">
+                  {activeJob.percent}%
+                </span>
+              </div>
+              <div className="w-full h-2.5 rounded-full bg-black/[0.06] dark:bg-white/[0.08] overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    activeJob.status === 'FAILED'
+                      ? 'bg-rose-500'
+                      : activeJob.status === 'COMPLETED'
+                      ? 'bg-emerald-500'
+                      : 'bg-gradient-to-r from-[#0071E3] to-[#00A884]'
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(0, activeJob.percent))}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div className="p-3 rounded-2xl bg-black/[0.03] dark:bg-white/[0.05] border border-black/[0.05] dark:border-white/[0.06]">
+                <p className="text-slate-400">Campaigns Processed</p>
+                <p className="text-base font-bold text-slate-900 dark:text-white mt-0.5">
+                  {activeJob.processedCount} / {activeJob.totalCount}
+                </p>
+              </div>
+              <div className="p-3 rounded-2xl bg-black/[0.03] dark:bg-white/[0.05] border border-black/[0.05] dark:border-white/[0.06]">
+                <p className="text-slate-400">
+                  {activeJob.type === 'EXPORT' ? 'Archive Status' : 'DB Rows Cleaned'}
+                </p>
+                <p className="text-base font-bold text-slate-900 dark:text-white mt-0.5">
+                  {activeJob.type === 'EXPORT'
+                    ? activeJob.downloadReady
+                      ? 'Ready'
+                      : 'Building...'
+                    : activeJob.freedRows.toLocaleString()}
+                </p>
+              </div>
+            </div>
+
+            {activeJob.status === 'COMPLETED' && (
+              <div className="flex items-center gap-2 p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-700 dark:text-emerald-300">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>Operation completed successfully.</span>
+              </div>
+            )}
+
+            {activeJob.status === 'FAILED' && (
+              <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-xs text-rose-600 dark:text-rose-300">
+                {activeJob.error || 'An error occurred during the operation.'}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-black/[0.06] dark:border-white/[0.08]">
+              {activeJob.downloadReady && (
+                <button
+                  type="button"
+                  disabled={downloadingZip}
+                  onClick={() => downloadJobZip(activeJob.jobId, activeJob.filename)}
+                  className="apple-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {downloadingZip ? 'Downloading...' : 'Download ZIP'}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={activeJob.status === 'RUNNING'}
+                onClick={() => setActiveJob(null)}
+                className="apple-btn-secondary cursor-pointer disabled:opacity-40"
+              >
+                {activeJob.status === 'RUNNING' ? 'Processing...' : 'Close'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

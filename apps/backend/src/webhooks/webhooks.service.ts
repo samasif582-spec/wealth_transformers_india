@@ -123,6 +123,29 @@ export class WebhooksService {
     const rawBody = (msg?.text?.body || '').trim();
     const text = rawBody.toUpperCase();
     const fromPhone = `+${msg.from.replace(/^\+/, '')}`;
+    const digits = fromPhone.replace(/[^\d]/g, '');
+    const client = await this.prisma.client.findFirst({
+      where: {
+        OR: [
+          { whatsappNumber: fromPhone },
+          { whatsappNumber: digits },
+          ...(digits.length >= 10 ? [{ whatsappNumber: { endsWith: digits.slice(-10) } }] : []),
+        ],
+        deletedAt: null,
+      },
+    });
+
+    if (client && rawBody.length > 0) {
+      await this.chatStorage.appendMessage(client.id, {
+        id: crypto.randomUUID(),
+        type: 'custom',
+        direction: 'inbound',
+        body: rawBody,
+        status: 'RECEIVED',
+        wamid: msg.id || undefined,
+        timestamp: new Date().toISOString(),
+      });
+    }
 
     const isOptOut = OPT_OUT_KEYWORDS.some((kw) => text === kw || text.startsWith(kw + ' '));
     if (isOptOut) {
@@ -139,9 +162,6 @@ export class WebhooksService {
     const isOptIn = OPT_IN_KEYWORDS.some((kw) => text === kw || text.startsWith(kw + ' '));
     if (isOptIn) {
       this.logger.log(`✅ Inbound opt-in keyword "${text}" received from ${fromPhone}`);
-      const client = await this.prisma.client.findFirst({
-        where: { whatsappNumber: fromPhone },
-      });
       if (client) {
         await this.consentService.optIn(
           client.id,
@@ -152,32 +172,7 @@ export class WebhooksService {
       return;
     }
 
-    // Record inbound message in client's custom message timeline
     if (rawBody.length > 0) {
-      const digits = fromPhone.replace(/[^\d]/g, '');
-      const client = await this.prisma.client.findFirst({
-        where: {
-          OR: [
-            { whatsappNumber: fromPhone },
-            { whatsappNumber: digits },
-            ...(digits.length >= 10 ? [{ whatsappNumber: { endsWith: digits.slice(-10) } }] : []),
-          ],
-          deletedAt: null,
-        },
-      });
-
-      if (client) {
-        await this.chatStorage.appendMessage(client.id, {
-          id: crypto.randomUUID(),
-          type: 'custom',
-          direction: 'inbound',
-          body: rawBody,
-          status: 'RECEIVED',
-          wamid: msg.id || undefined,
-          timestamp: new Date().toISOString(),
-        });
-      }
-
       this.logger.log(`💬 Inbound customer query from ${fromPhone}: "${rawBody}"`);
       await this.llmReplyService.processInboundCustomerQuery(fromPhone, rawBody);
     }

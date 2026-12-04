@@ -332,18 +332,6 @@ export class TemplatesService implements OnModuleInit {
     });
 
     this.logger.log(`Created template ${template.name} (ID: ${template.id}) in DRAFT status`);
-    const createdVersion = template.versions[0];
-    if (createdVersion) {
-      this.syncTemplateToEmulator(
-        template.name,
-        template.category,
-        createdVersion.bodyText,
-        createdVersion.headerText || undefined,
-        dto.header_media_url || undefined,
-        footerText || undefined,
-        dto.buttons as any,
-      );
-    }
     return template;
   }
 
@@ -476,8 +464,7 @@ export class TemplatesService implements OnModuleInit {
     });
 
     const now = new Date();
-    const isMock = this.metaAdapter.isMockOrVirtualized;
-    const targetStatus = isMock ? TemplateStatus.APPROVED : TemplateStatus.PENDING_APPROVAL;
+    const targetStatus = TemplateStatus.PENDING_APPROVAL;
 
     // Update template status and metaTemplateId
     await this.prisma.messageTemplate.update({
@@ -494,28 +481,97 @@ export class TemplatesService implements OnModuleInit {
       data: {
         status: targetStatus,
         submittedAt: now,
-        approvedAt: isMock ? now : null,
+        approvedAt: null,
       },
     });
 
     this.logger.log(
-      `Submitted template ${template.name} to Meta (Status: ${targetStatus}). Assigned Meta ID: ${metaResult.metaTemplateId}`,
-    );
-
-    this.syncTemplateToEmulator(
-      template.name,
-      template.category,
-      latestVersion.bodyText,
-      latestVersion.headerText || undefined,
-      (latestVersion.variableSchema as any)?.headerMediaUrl || undefined,
-      latestVersion.footerText || undefined,
-      latestVersion.buttons as any,
+      `Submitted template ${template.name} for approval (Status: ${targetStatus}). Assigned Meta ID: ${metaResult.metaTemplateId}`,
     );
 
     return {
       status: targetStatus,
       metaTemplateId: metaResult.metaTemplateId,
     };
+  }
+
+  /**
+   * Approves a pending template for outbound WhatsApp broadcasting and syncs it to WA-Sim.
+   */
+  async approve(id: string): Promise<{ status: TemplateStatus }> {
+    const template = await this.findOne(id);
+    if (template.status !== TemplateStatus.PENDING_APPROVAL && template.status !== TemplateStatus.DRAFT) {
+      throw new BadRequestException(
+        `Template cannot be approved from status ${template.status} (must be PENDING_APPROVAL or DRAFT)`,
+      );
+    }
+
+    const latestVersion = template.versions[0];
+    const now = new Date();
+
+    await this.prisma.messageTemplate.update({
+      where: { id },
+      data: { status: TemplateStatus.APPROVED },
+    });
+
+    if (latestVersion) {
+      await this.prisma.templateVersion.update({
+        where: { id: latestVersion.id },
+        data: {
+          status: TemplateStatus.APPROVED,
+          approvedAt: now,
+          rejectedAt: null,
+          rejectionReason: null,
+        },
+      });
+
+      this.syncTemplateToEmulator(
+        template.name,
+        template.category,
+        latestVersion.bodyText,
+        latestVersion.headerText || undefined,
+        (latestVersion.variableSchema as any)?.headerMediaUrl || undefined,
+        latestVersion.footerText || undefined,
+        latestVersion.buttons as any,
+      );
+    }
+
+    this.logger.log(`Approved template ${template.name} (ID: ${id})`);
+    return { status: TemplateStatus.APPROVED };
+  }
+
+  /**
+   * Rejects a pending template with a compliance/review reason.
+   */
+  async reject(id: string, reason: string): Promise<{ status: TemplateStatus }> {
+    const template = await this.findOne(id);
+    if (template.status !== TemplateStatus.PENDING_APPROVAL) {
+      throw new BadRequestException(
+        `Template cannot be rejected from status ${template.status} (must be PENDING_APPROVAL)`,
+      );
+    }
+
+    const latestVersion = template.versions[0];
+    const now = new Date();
+
+    await this.prisma.messageTemplate.update({
+      where: { id },
+      data: { status: TemplateStatus.REJECTED },
+    });
+
+    if (latestVersion) {
+      await this.prisma.templateVersion.update({
+        where: { id: latestVersion.id },
+        data: {
+          status: TemplateStatus.REJECTED,
+          rejectedAt: now,
+          rejectionReason: reason || 'Rejected during supervisory review',
+        },
+      });
+    }
+
+    this.logger.log(`Rejected template ${template.name} (ID: ${id}): ${reason}`);
+    return { status: TemplateStatus.REJECTED };
   }
 
   /**
@@ -632,6 +688,34 @@ export class TemplatesService implements OnModuleInit {
     }
 
     return { usable: true };
+  }
+
+  async getHeaderImage(id: string): Promise<{
+    buffer?: Buffer;
+    mimeType?: string;
+    redirectUrl?: string;
+  }> {
+    const template = await this.findOne(id);
+    const latestVersion = template.versions[0];
+    const headerMediaUrl = (latestVersion?.variableSchema as any)?.headerMediaUrl as string | undefined;
+
+    if (!headerMediaUrl) {
+      throw new NotFoundException(`Template ${id} has no header image`);
+    }
+
+    if (headerMediaUrl.startsWith('http://') || headerMediaUrl.startsWith('https://')) {
+      return { redirectUrl: headerMediaUrl };
+    }
+
+    const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(headerMediaUrl);
+    if (!match) {
+      throw new NotFoundException(`Template ${id} header image format is not supported`);
+    }
+
+    return {
+      mimeType: match[1],
+      buffer: Buffer.from(match[2], 'base64'),
+    };
   }
 
   /**

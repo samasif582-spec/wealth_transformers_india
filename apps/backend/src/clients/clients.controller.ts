@@ -84,6 +84,23 @@ export class ClientsController {
     return this.clientsService.export(query);
   }
 
+  @Get('chats')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  getChatList(
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('q') q?: string,
+    @Query('filter') filter?: 'ALL' | 'OPTED_IN' | 'HNI' | 'RETAIL',
+  ) {
+    return this.clientsService.getChatList({
+      page: page ? parseInt(page, 10) : 1,
+      limit: limit ? parseInt(limit, 10) : 40,
+      q,
+      filter,
+    });
+  }
+
   @Get(':id')
   @Roles(UserRole.Super_Admin, UserRole.Admin)
   @HttpCode(HttpStatus.OK)
@@ -151,8 +168,16 @@ export class ClientsController {
   @Get(':id/messages')
   @Roles(UserRole.Super_Admin, UserRole.Admin)
   @HttpCode(HttpStatus.OK)
-  getClientMessages(@Param('id', ParseUUIDPipe) id: string) {
-    return this.clientsService.getClientMessages(id);
+  getClientMessages(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('limit') limit?: string,
+    @Query('before') before?: string,
+  ) {
+    return this.clientsService.getClientMessages(
+      id,
+      limit ? parseInt(limit, 10) : 50,
+      before,
+    );
   }
 
   @Post(':id/message')
@@ -169,6 +194,16 @@ export class ClientsController {
       actor?.sub,
       actor?.role as UserRole,
     );
+  }
+
+  @Post(':id/template')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  sendApprovedTemplate(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body('templateId', ParseUUIDPipe) templateId: string,
+  ) {
+    return this.clientsService.sendApprovedTemplate(id, templateId);
   }
 
   @Post('bulk-delete')

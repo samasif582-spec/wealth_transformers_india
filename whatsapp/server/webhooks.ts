@@ -59,49 +59,65 @@ export async function dispatchWebhook(input: WebhookDispatchInput): Promise<Webh
     headers['X-Hub-Signature-256'] = signature;
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 4500);
+  const retryDelaysMs = [0, 500, 1500];
+  let lastError = 'Network error';
+  let lastStatus: number | null = null;
 
-  try {
-    const res = await fetch(input.targetUrl, {
-      method: 'POST',
-      headers,
-      body,
-      signal: controller.signal,
-    });
-    const durationMs = Date.now() - startedAt;
-    return {
-      id,
-      event: input.event,
-      phoneNumberId: input.phoneNumberId,
-      targetUrl: input.targetUrl,
-      timestamp,
-      statusCode: res.status,
-      ok: res.ok,
-      durationMs,
-      signatureHeader: signature,
-      error: res.ok ? undefined : `HTTP ${res.status} ${res.statusText}`,
-      payload: input.payload,
-    };
-  } catch (err) {
-    const durationMs = Date.now() - startedAt;
-    const message = err instanceof Error ? err.message : 'Network error';
-    return {
-      id,
-      event: input.event,
-      phoneNumberId: input.phoneNumberId,
-      targetUrl: input.targetUrl,
-      timestamp,
-      statusCode: null,
-      ok: false,
-      durationMs,
-      signatureHeader: signature,
-      error: message,
-      payload: input.payload,
-    };
-  } finally {
-    clearTimeout(timeout);
+  for (let attempt = 0; attempt < retryDelaysMs.length; attempt++) {
+    if (retryDelaysMs[attempt] > 0) {
+      await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+
+    try {
+      const res = await fetch(input.targetUrl, {
+        method: 'POST',
+        headers,
+        body,
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      lastStatus = res.status;
+
+      if (res.ok || res.status < 500) {
+        const durationMs = Date.now() - startedAt;
+        return {
+          id,
+          event: input.event,
+          phoneNumberId: input.phoneNumberId,
+          targetUrl: input.targetUrl,
+          timestamp,
+          statusCode: res.status,
+          ok: res.ok,
+          durationMs,
+          signatureHeader: signature,
+          error: res.ok ? undefined : `HTTP ${res.status} ${res.statusText}`,
+          payload: input.payload,
+        };
+      }
+      lastError = `HTTP ${res.status} ${res.statusText}`;
+    } catch (err) {
+      clearTimeout(timeout);
+      lastError = err instanceof Error ? err.message : 'Network error';
+    }
   }
+
+  const durationMs = Date.now() - startedAt;
+  return {
+    id,
+    event: input.event,
+    phoneNumberId: input.phoneNumberId,
+    targetUrl: input.targetUrl,
+    timestamp,
+    statusCode: lastStatus,
+    ok: false,
+    durationMs,
+    signatureHeader: signature,
+    error: lastError,
+    payload: input.payload,
+  };
 }
 
 export function buildCloudWebhookEnvelope(

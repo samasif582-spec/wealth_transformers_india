@@ -29,10 +29,6 @@ import { Modal } from '../../components/ui/Modal';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { toast } from '../../components/ui/useToast';
 import { apiClient } from '../../lib/api-client';
-import {
-  MediaAssetPickerModal,
-  SelectedMediaAsset,
-} from '../../components/media/MediaAssetPickerModal';
 import { TEMPLATE_BANNER_PRESETS } from '../../assets/template-banners';
 
 export interface TemplateRecord {
@@ -124,7 +120,6 @@ export const TemplatesPage: React.FC = () => {
   const [previewTemplate, setPreviewTemplate] = useState<TemplateRecord | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isImagePickerOpen, setIsImagePickerOpen] = useState(false);
   const [broadcastTemplate, setBroadcastTemplate] = useState<TemplateRecord | null>(null);
   const [isBroadcasting, setIsBroadcasting] = useState(false);
   const [broadcastProgress, setBroadcastProgress] = useState<{
@@ -152,7 +147,7 @@ export const TemplatesPage: React.FC = () => {
     ctaText: CATEGORY_PRESETS.SPECIAL_OFFERS.ctaText,
     ctaUrl: CATEGORY_PRESETS.SPECIAL_OFFERS.ctaUrl,
     bannerDataUrl: TEMPLATE_BANNER_PRESETS.SPECIAL_OFFERS.dataUrl,
-    headerAsset: null as SelectedMediaAsset | null,
+    uploadedFilename: null as string | null,
   });
 
   const handleCategoryChange = (cat: BusinessCategory) => {
@@ -167,7 +162,7 @@ export const TemplatesPage: React.FC = () => {
       ctaText: preset.ctaText,
       ctaUrl: preset.ctaUrl,
       bannerDataUrl: banner.dataUrl,
-      headerAsset: null,
+      uploadedFilename: null,
     }));
   };
 
@@ -184,12 +179,7 @@ export const TemplatesPage: React.FC = () => {
           setNewTemplate((prev) => ({
             ...prev,
             bannerDataUrl: reader.result as string,
-            headerAsset: {
-              id: '',
-              filename: file.name,
-              mimeType: file.type,
-              url: reader.result as string,
-            },
+            uploadedFilename: file.name,
           }));
           toast.success('Custom Banner Loaded', file.name);
         }
@@ -291,9 +281,6 @@ export const TemplatesPage: React.FC = () => {
 
     try {
       setIsSubmitting(true);
-      const isUuid = (val?: string) =>
-        Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-
       const isImage = newTemplate.headerType === 'IMAGE';
       const createRes = await apiClient.post('/templates', {
         name: normalizedName,
@@ -301,7 +288,6 @@ export const TemplatesPage: React.FC = () => {
         language: newTemplate.language,
         header_type: isImage ? 'IMAGE' : (newTemplate.headline ? 'TEXT' : undefined),
         header_text: newTemplate.headline || undefined,
-        header_media_id: isImage && isUuid(newTemplate.headerAsset?.id) ? newTemplate.headerAsset!.id : undefined,
         header_media_url: isImage ? newTemplate.bannerDataUrl : undefined,
         body_text: newTemplate.body,
         footer_text: SEBI_FOOTER,
@@ -319,16 +305,12 @@ export const TemplatesPage: React.FC = () => {
 
       const createdTemplate = createRes.data;
       if (createdTemplate?.id) {
-        try {
-          await apiClient.post(`/templates/${createdTemplate.id}/submit`);
-        } catch (subErr) {
-          console.warn('Auto-submit non-critical notice:', subErr);
-        }
+        await apiClient.post(`/templates/${createdTemplate.id}/submit`);
       }
 
       toast.success(
-        'Template Created & Approved',
-        `${normalizedName} registered with SEBI verification and active for WhatsApp broadcasting`,
+        'Template Submitted for Approval',
+        `${normalizedName} is now pending Meta & supervisory approval on the Dashboard before broadcasting.`,
       );
       setIsCreateModalOpen(false);
       fetchTemplates();
@@ -371,7 +353,19 @@ export const TemplatesPage: React.FC = () => {
         type: campaignType,
         template_id: broadcastTemplate.id,
       });
-      const campaignId = createRes.data?.id || createRes.data?.data?.id;
+      const createdCampaign = createRes.data?.data || createRes.data;
+      const campaignId = createdCampaign?.id;
+      const campaignStatus = createdCampaign?.status;
+
+      if (campaignStatus === 'PENDING_APPROVAL') {
+        toast.info(
+          'Submitted for Executive Approval',
+          `Campaign "${campaignName}" is queued on the Dashboard for Admin approval before sending.`,
+        );
+        setBroadcastTemplate(null);
+        return;
+      }
+
       if (campaignId) {
         await apiClient.post(`/campaigns/${campaignId}/dispatch`);
         setBroadcastProgress({
@@ -454,6 +448,18 @@ export const TemplatesPage: React.FC = () => {
                   <Paperclip className="w-3 h-3" /> Image Attachment
                 </span>
               )}
+              {t.status === 'APPROVED' && (
+                <Badge variant="success">Approved</Badge>
+              )}
+              {t.status === 'PENDING_APPROVAL' && (
+                <Badge variant="warning">Pending Approval</Badge>
+              )}
+              {t.status === 'REJECTED' && (
+                <Badge variant="danger">Rejected</Badge>
+              )}
+              {t.status === 'DRAFT' && (
+                <Badge variant="default">Draft</Badge>
+              )}
             </div>
             <div className="flex items-center gap-2.5 text-xs text-slate-400 font-sans mt-0.5">
               <span>Lang: <strong className="text-slate-600 dark:text-slate-300 font-medium">{t.language}</strong></span>
@@ -483,11 +489,20 @@ export const TemplatesPage: React.FC = () => {
           </button>
           <button
             onClick={() => setBroadcastTemplate(t)}
-            className="apple-btn-primary"
-            title="Instant 1-Click Broadcast to all clients"
+            disabled={t.status !== 'APPROVED'}
+            className={
+              t.status === 'APPROVED'
+                ? 'apple-btn-primary'
+                : 'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 border border-slate-200 dark:border-slate-700 cursor-not-allowed'
+            }
+            title={
+              t.status === 'APPROVED'
+                ? 'Broadcast to all opted-in clients'
+                : 'Template must be approved on the Dashboard before broadcasting'
+            }
           >
             <Send className="w-3.5 h-3.5" />
-            Send to All Clients
+            {t.status === 'APPROVED' ? 'Send to All Clients' : 'Awaiting Approval'}
           </button>
           <button
             onClick={() => setDeleteTarget(t)}
@@ -554,20 +569,6 @@ export const TemplatesPage: React.FC = () => {
           onPageChange={() => {}}
         />
       </div>
-
-      {/* Media Asset Picker Modal */}
-      <MediaAssetPickerModal
-        isOpen={isImagePickerOpen}
-        onClose={() => setIsImagePickerOpen(false)}
-        onSelect={(asset) => {
-          setNewTemplate((prev) => ({
-            ...prev,
-            headerAsset: asset,
-            bannerDataUrl: asset.url || prev.bannerDataUrl,
-          }));
-        }}
-        currentSelectedId={newTemplate.headerAsset?.id}
-      />
 
       {/* Hidden File Input for Direct Banner Upload */}
       <input
@@ -666,19 +667,11 @@ export const TemplatesPage: React.FC = () => {
                     </p>
                   </div>
                   <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-                    {newTemplate.headerAsset ? newTemplate.headerAsset.filename : 'Image Attached'}
+                    {newTemplate.uploadedFilename ? newTemplate.uploadedFilename : 'Image Attached'}
                   </span>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsImagePickerOpen(true)}
-                    className="flex-1 py-2 px-3 border border-slate-300 dark:border-slate-700 hover:border-emerald-500 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <ImageIcon className="w-3.5 h-3.5 text-emerald-500" />
-                    Media Assets Library
-                  </button>
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
@@ -687,13 +680,13 @@ export const TemplatesPage: React.FC = () => {
                     <UploadCloud className="w-3.5 h-3.5 text-blue-500" />
                     Upload & Attach Image
                   </button>
-                  {newTemplate.headerAsset && (
+                  {newTemplate.uploadedFilename && (
                     <button
                       type="button"
                       onClick={() =>
                         setNewTemplate((prev) => ({
                           ...prev,
-                          headerAsset: null,
+                          uploadedFilename: null,
                           bannerDataUrl: TEMPLATE_BANNER_PRESETS[prev.category].dataUrl,
                         }))
                       }

@@ -1,6 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
+import { SettingsService } from '../settings/settings.service';
+import { ChatStorageService } from '../clients/chat-storage.service';
 import { ShareReportDto } from './dto/billing.dto';
 
 export interface BillingUsageSummary {
@@ -17,6 +19,7 @@ export interface BillingUsageSummary {
   rates: {
     utilityInr: number;
     marketingInr: number;
+    authenticationInr: number;
     serviceInr: number;
     gstRatePercent: number;
   };
@@ -25,11 +28,31 @@ export interface BillingUsageSummary {
     utilityCostInr: number;
     marketingCount: number;
     marketingCostInr: number;
+    authenticationCount: number;
+    authenticationCostInr: number;
     serviceCount: number;
     serviceCostInr: number;
   };
+  customChats: {
+    outboundCount: number;
+    inboundCount: number;
+    totalCount: number;
+  };
+  storage: {
+    chatJsonBytes: number;
+    mediaBytes: number;
+    totalChatDiskBytes: number;
+    postgresDbBytes: number;
+    storageQuotaBytes: number;
+    usagePercentage: number;
+    chatFilesCount: number;
+    mediaFilesCount: number;
+    hostDiskTotalBytes: number;
+    hostDiskFreeBytes: number;
+  };
   financials: {
     basePackageCostInr: number;
+    metaUsageCostExclGstInr: number;
     extraCostExclGstInr: number;
     extraGstInr: number;
     totalExtraCostInr: number;
@@ -64,113 +87,169 @@ export interface ExtraCostReport {
 export class BillingService {
   private readonly logger = new Logger(BillingService.name);
 
-  // Default rates based on Meta WhatsApp Business Cloud API India schedule
-  private readonly UTILITY_RATE = 0.1258;
-  private readonly MARKETING_RATE = 0.7854;
-  private readonly SERVICE_RATE = 0.35;
-  private readonly GST_PERCENT = 18;
-  private readonly BASE_PACKAGE_PRICE = 4999.0;
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
+    private readonly settingsService: SettingsService,
+    private readonly chatStorage: ChatStorageService,
   ) {}
 
+  private getEffectivePricing() {
+    const pricingList =
+      this.settingsService.get<
+        Array<{ category: string; rate_inr: number }>
+      >('meta_pricing') || [];
+    const findRate = (cat: string, fallback: number) => {
+      const found = pricingList.find(
+        (p) => p.category?.toUpperCase() === cat,
+      );
+      return typeof found?.rate_inr === 'number' ? found.rate_inr : fallback;
+    };
+
+    const gstFraction = this.settingsService.get<number>('gst_rate');
+    const gstRatePercent =
+      typeof gstFraction === 'number'
+        ? gstFraction <= 1
+          ? Math.round(gstFraction * 100)
+          : gstFraction
+        : 18;
+
+    const storageQuotaBytes =
+      this.settingsService.get<number>('storage_quota_bytes') ||
+      Number(this.configService.get<string>('STORAGE_QUOTA_BYTES') || 10737418240);
+
+    const basePackagePrice = Number(
+      this.configService.get<string>('BASE_PACKAGE_PRICE_INR') || '0',
+    );
+
+    return {
+      utilityInr: findRate('UTILITY', 0.1258),
+      marketingInr: findRate('MARKETING', 0.7854),
+      authenticationInr: findRate('AUTHENTICATION', 0.1258),
+      serviceInr: 0, // Meta Cloud API: Service (24h window) conversations are FREE
+      gstRatePercent,
+      storageQuotaBytes,
+      basePackagePrice,
+    };
+  }
+
   /**
-   * Retrieves billing usage and overage status for the given or current month.
+   * Retrieves real billing usage, Meta category costing, custom 1-on-1 chat counts,
+   * and hosting/database storage utilization for the given or current month.
    */
   async getUsageOverview(yearMonth?: string): Promise<BillingUsageSummary> {
     const quota = parseInt(
-      this.configService.get<string>('MONTHLY_MESSAGE_QUOTA') || '10000',
+      this.configService.get<string>('MONTHLY_MESSAGE_QUOTA') || '0',
       10,
     );
-
+    const pricing = this.getEffectivePricing();
     const { startOfMonth, endOfMonth, cycleLabel } = this.resolveDateRange(yearMonth);
 
-    // Query messages dispatched within the billing window
-    const logs = await this.prisma.messageLog.findMany({
-      where: {
-        dispatchedAt: {
-          gte: startOfMonth,
-          lte: endOfMonth,
+    const [logs, diskStats, dbSizeResult] = await Promise.all([
+      this.prisma.messageLog.findMany({
+        where: {
+          dispatchedAt: {
+            gte: startOfMonth,
+            lte: endOfMonth,
+          },
         },
-      },
-      select: {
-        templateCategory: true,
-        deliveryStatus: true,
-        pricingRateInr: true,
-        costInr: true,
-      },
-    });
+        select: {
+          templateCategory: true,
+          deliveryStatus: true,
+          pricingRateInr: true,
+          costInr: true,
+          variableValues: true,
+        },
+      }),
+      this.chatStorage.getStorageAndUsageStats(startOfMonth, endOfMonth),
+      this.prisma.$queryRaw<Array<{ size: bigint }>>`SELECT pg_database_size(current_database()) AS size`.catch(
+        () => [{ size: BigInt(0) }],
+      ),
+    ]);
 
     let utilityCount = 0;
     let marketingCount = 0;
+    let authenticationCount = 0;
     let serviceCount = 0;
     let deliveredMessages = 0;
     let failedMessages = 0;
+    let actualLoggedCostInr = 0;
 
     for (const log of logs) {
-      if (log.deliveryStatus === 'FAILED') {
+      if (log.deliveryStatus === 'FAILED' || log.deliveryStatus === 'UNDELIVERABLE') {
         failedMessages++;
       } else {
         deliveredMessages++;
       }
 
-      if (log.templateCategory === 'MARKETING') {
-        marketingCount++;
-      } else if (log.templateCategory === 'AUTHENTICATION') {
+      const vars = (log.variableValues as Record<string, any>) || {};
+      const isServiceReply = vars.serviceType === 'CUSTOMER_CARE';
+
+      if (isServiceReply) {
         serviceCount++;
+      } else if (log.templateCategory === 'MARKETING') {
+        marketingCount++;
+        actualLoggedCostInr += log.costInr ? Number(log.costInr) : pricing.marketingInr;
+      } else if (log.templateCategory === 'AUTHENTICATION') {
+        authenticationCount++;
+        actualLoggedCostInr += log.costInr ? Number(log.costInr) : pricing.authenticationInr;
       } else {
         utilityCount++;
+        actualLoggedCostInr += log.costInr ? Number(log.costInr) : pricing.utilityInr;
       }
     }
 
-    const totalMessagesSent = logs.length;
-    const utilityCostInr = Number((utilityCount * this.UTILITY_RATE).toFixed(4));
-    const marketingCostInr = Number((marketingCount * this.MARKETING_RATE).toFixed(4));
-    const serviceCostInr = Number((serviceCount * this.SERVICE_RATE).toFixed(4));
+    // Include 1-on-1 custom messages from ChatStorageService (within 24h Service window = ₹0)
+    const customTotal = diskStats.customOutboundCount + diskStats.customInboundCount;
+    serviceCount += customTotal;
 
-    const isOverLimit = totalMessagesSent > quota;
-    const overageMessagesCount = Math.max(0, totalMessagesSent - quota);
-    const quotaUsagePercentage = Math.min(
-      100,
-      Math.round((totalMessagesSent / quota) * 100),
+    const totalMessagesSent = logs.length + diskStats.customOutboundCount;
+    const utilityCostInr = Number((utilityCount * pricing.utilityInr).toFixed(4));
+    const marketingCostInr = Number((marketingCount * pricing.marketingInr).toFixed(4));
+    const authenticationCostInr = Number(
+      (authenticationCount * pricing.authenticationInr).toFixed(4),
+    );
+    const serviceCostInr = 0;
+
+    const metaUsageCostExclGstInr = Number(
+      (utilityCostInr + marketingCostInr + authenticationCostInr).toFixed(2),
     );
 
-    // Calculate extra cost if over limit
-    let extraCostExclGstInr = 0;
-    if (isOverLimit && totalMessagesSent > 0) {
-      // Calculate weighted average rate per message dispatched this month
-      const totalRawCost = utilityCostInr + marketingCostInr + serviceCostInr;
-      const averageRate = totalRawCost / totalMessagesSent;
-      extraCostExclGstInr = Number((overageMessagesCount * averageRate).toFixed(2));
-    }
+    const hasQuota = quota > 0;
+    const isOverLimit = hasQuota && totalMessagesSent > quota;
+    const overageMessagesCount = hasQuota ? Math.max(0, totalMessagesSent - quota) : 0;
+    const quotaUsagePercentage = hasQuota
+      ? Math.min(100, Math.round((totalMessagesSent / quota) * 100))
+      : 0;
 
+    // Pay-as-you-go Meta cost + optional base package
+    const extraCostExclGstInr = metaUsageCostExclGstInr;
     const extraGstInr = Number(
-      ((extraCostExclGstInr * this.GST_PERCENT) / 100).toFixed(2),
+      ((extraCostExclGstInr * pricing.gstRatePercent) / 100).toFixed(2),
     );
     const totalExtraCostInr = Number((extraCostExclGstInr + extraGstInr).toFixed(2));
     const totalNetInvoiceInr = Number(
-      (this.BASE_PACKAGE_PRICE + totalExtraCostInr).toFixed(2),
+      (pricing.basePackagePrice + totalExtraCostInr).toFixed(2),
     );
+
+    const postgresDbBytes = Number(dbSizeResult?.[0]?.size ?? 0);
+    const totalUsedStorageBytes = diskStats.totalChatDiskBytes + postgresDbBytes;
+    const storageUsagePct =
+      pricing.storageQuotaBytes > 0
+        ? Math.min(
+            100,
+            Number(((totalUsedStorageBytes / pricing.storageQuotaBytes) * 100).toFixed(2)),
+          )
+        : 0;
 
     const alerts: string[] = [];
     if (isOverLimit) {
       alerts.push(
-        `CRITICAL: WhatsApp conversation quota (${quota.toLocaleString()} messages) exceeded by ${overageMessagesCount.toLocaleString()} messages!`,
-      );
-      alerts.push(
-        `Extra surcharge of ₹${totalExtraCostInr.toLocaleString('en-IN')} (incl. 18% GST) has been added to internal billing.`,
-      );
-    } else if (quotaUsagePercentage >= 80) {
-      alerts.push(
-        `WARNING: Reached ${quotaUsagePercentage}% of monthly quota. ${
-          quota - totalMessagesSent
-        } messages remaining before over-limit extra costs apply.`,
+        `CRITICAL: Monthly message threshold (${quota.toLocaleString()} messages) exceeded by ${overageMessagesCount.toLocaleString()} messages.`,
       );
     } else {
       alerts.push(
-        `HEALTHY: Plan usage is within allocated quota (${quotaUsagePercentage}% utilized).`,
+        `ACTIVE: Pay-as-you-go Meta Cloud API billing (${totalMessagesSent.toLocaleString()} outbound messages this cycle, ₹${totalNetInvoiceInr.toLocaleString('en-IN')} incl. ${pricing.gstRatePercent}% GST).`,
       );
     }
 
@@ -186,21 +265,42 @@ export class BillingService {
       isOverLimit,
       overageMessagesCount,
       rates: {
-        utilityInr: this.UTILITY_RATE,
-        marketingInr: this.MARKETING_RATE,
-        serviceInr: this.SERVICE_RATE,
-        gstRatePercent: this.GST_PERCENT,
+        utilityInr: pricing.utilityInr,
+        marketingInr: pricing.marketingInr,
+        authenticationInr: pricing.authenticationInr,
+        serviceInr: pricing.serviceInr,
+        gstRatePercent: pricing.gstRatePercent,
       },
       breakdown: {
         utilityCount,
         utilityCostInr,
         marketingCount,
         marketingCostInr,
+        authenticationCount,
+        authenticationCostInr,
         serviceCount,
         serviceCostInr,
       },
+      customChats: {
+        outboundCount: diskStats.customOutboundCount,
+        inboundCount: diskStats.customInboundCount,
+        totalCount: customTotal,
+      },
+      storage: {
+        chatJsonBytes: diskStats.chatJsonBytes,
+        mediaBytes: diskStats.mediaBytes,
+        totalChatDiskBytes: diskStats.totalChatDiskBytes,
+        postgresDbBytes,
+        storageQuotaBytes: pricing.storageQuotaBytes,
+        usagePercentage: storageUsagePct,
+        chatFilesCount: diskStats.chatFilesCount,
+        mediaFilesCount: diskStats.mediaFilesCount,
+        hostDiskTotalBytes: diskStats.hostDiskTotalBytes,
+        hostDiskFreeBytes: diskStats.hostDiskFreeBytes,
+      },
       financials: {
-        basePackageCostInr: this.BASE_PACKAGE_PRICE,
+        basePackageCostInr: pricing.basePackagePrice,
+        metaUsageCostExclGstInr,
         extraCostExclGstInr,
         extraGstInr,
         totalExtraCostInr,
@@ -246,14 +346,15 @@ export class BillingService {
       campaignMap.set(c.id, c.name);
     }
 
+    const pricing = this.getEffectivePricing();
     const campaignAttributions = campaignLogs.map((group) => {
       const count = group._count.id;
       const rate =
         group.templateCategory === 'MARKETING'
-          ? this.MARKETING_RATE
+          ? pricing.marketingInr
           : group.templateCategory === 'AUTHENTICATION'
-          ? this.SERVICE_RATE
-          : this.UTILITY_RATE;
+          ? pricing.authenticationInr
+          : pricing.utilityInr;
 
       const campaignName = group.campaignId
         ? campaignMap.get(group.campaignId) || 'Automated Campaign'
