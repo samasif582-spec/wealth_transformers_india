@@ -157,7 +157,7 @@ export class ClientsController {
   ) {
     return this.clientsService.sendCustomMessage(
       id,
-      dto.message,
+      dto,
       actor?.sub,
       actor?.role as UserRole,
     );

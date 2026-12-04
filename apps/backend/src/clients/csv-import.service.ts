@@ -38,8 +38,24 @@ export interface ValidatedClientRow {
  */
 export function parseDateOfBirth(input?: string | number | null): Date | undefined {
   if (input === undefined || input === null) return undefined;
-  const str = String(input).trim();
+  const str = String(input).trim().replace(/\s+\d{1,2}:\d{2}(:\d{2})?$/, '');
   if (!str) return undefined;
+
+  // 0. M/D/YY or D/M/YY (2-digit year from Excel exports like 3/27/63 0:00)
+  const shortYearMatch = str.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2})$/);
+  if (shortYearMatch) {
+    const p1 = parseInt(shortYearMatch[1], 10);
+    const p2 = parseInt(shortYearMatch[2], 10);
+    const yy = parseInt(shortYearMatch[3], 10);
+    const year = yy <= 29 ? 2000 + yy : 1900 + yy;
+    // If p2 > 12, p1 is month (M/D/YY); otherwise treat as D/M/YY
+    const month = (p2 > 12 ? p1 : p2) - 1;
+    const day = p2 > 12 ? p2 : p1;
+    const d = new Date(Date.UTC(year, month, day));
+    if (d.getUTCFullYear() === year && d.getUTCMonth() === month && d.getUTCDate() === day) {
+      return d;
+    }
+  }
 
   // 1. DD-MM-YYYY, DD/MM/YYYY, DD.MM.YYYY
   const dmyMatch = str.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})$/);
@@ -276,7 +292,7 @@ export class CsvImportService {
         ? '+' + rawPhone.slice(1).replace(/[\s\-\(\)]/g, '')
         : rawPhone.replace(/[\s\-\(\)]/g, '');
 
-      const phoneCheck = normalizeToE164(cleanedPhone, '' as any);
+      const phoneCheck = normalizeToE164(cleanedPhone, 'IN');
       if (!phoneCheck.valid) {
         validationErrors.push({
           line,

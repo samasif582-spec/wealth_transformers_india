@@ -372,4 +372,88 @@ export class MetaMessagesAdapter {
       };
     }
   }
+
+  /**
+   * Sends a media message (image or document/PDF) via Meta Cloud API / WA-Sim.
+   */
+  async sendMediaMessage(params: {
+    to: string;
+    mediaType: 'image' | 'document';
+    mediaUrl: string;
+    caption?: string;
+    filename?: string;
+  }): Promise<MetaSendResult> {
+    const normalizedTo = params.to.replace(/[^0-9]/g, '');
+    const mode = this.dispatchMode;
+
+    if (mode === 'mock') {
+      const mockWamid = `wamid.mock.media.${crypto.randomUUID()}`;
+      return { success: true, wamid: mockWamid, mockMode: true };
+    }
+
+    const mediaPayload: Record<string, any> = { link: params.mediaUrl };
+    if (params.caption) mediaPayload.caption = params.caption;
+    if (params.mediaType === 'document' && params.filename) {
+      mediaPayload.filename = params.filename;
+    }
+
+    const payload = {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: normalizedTo,
+      type: params.mediaType,
+      [params.mediaType]: mediaPayload,
+    };
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const endpoint = `${this.baseGraphUrl}/${this.graphApiVersion}/${this.phoneNumberId}/messages`;
+
+    try {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${this.metaToken}`,
+        'Content-Type': 'application/json',
+      };
+      if (mode === 'virtualized') {
+        headers['X-WA-Sim-Direct'] = '1';
+      }
+
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      const responseJson: any = await response.json().catch(() => ({}));
+
+      if (response.ok && responseJson?.messages?.[0]?.id) {
+        return {
+          success: true,
+          wamid: responseJson.messages[0].id,
+          mockMode: false,
+          rawResponse: responseJson,
+        };
+      }
+
+      const metaError = responseJson?.error || {};
+      return {
+        success: false,
+        mockMode: false,
+        errorCode: metaError.code ? String(metaError.code) : `HTTP_${response.status}`,
+        errorMessage: metaError.message || `HTTP ${response.status}`,
+        errorCategory: this.classifyError(response.status, metaError.code),
+        rawResponse: responseJson,
+      };
+    } catch (err: any) {
+      clearTimeout(timeoutId);
+      return {
+        success: false,
+        mockMode: false,
+        errorCode: err.name === 'AbortError' ? 'AMBIGUOUS_TIMEOUT' : 'NETWORK_ERROR',
+        errorMessage: err.message,
+        errorCategory: err.name === 'AbortError' ? 'AMBIGUOUS' : 'TRANSIENT',
+      };
+    }
+  }
 }

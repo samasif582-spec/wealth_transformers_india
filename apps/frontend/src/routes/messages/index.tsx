@@ -3,20 +3,21 @@ import {
   Search,
   Send,
   MessageSquare,
-  User,
   Phone,
-  Mail,
-  CheckCircle2,
+  Check,
+  CheckCheck,
   AlertCircle,
   Clock,
   RefreshCw,
-  Filter,
   Sparkles,
-  ShieldCheck,
-  ShieldAlert,
+  Paperclip,
+  Image as ImageIcon,
+  FileText,
+  X,
+  Zap,
+  ExternalLink,
 } from 'lucide-react';
 import { apiClient } from '../../lib/api-client';
-import { Badge } from '../../components/ui/Badge';
 import { toast } from '../../components/ui/useToast';
 
 interface ClientItem {
@@ -33,6 +34,9 @@ interface ClientMessageItem {
   type: 'custom' | 'campaign';
   direction: 'outbound' | 'inbound';
   body: string;
+  mediaUrl?: string;
+  mediaType?: 'image' | 'document' | 'video' | 'audio';
+  filename?: string;
   status: string;
   wamid?: string;
   errorMessage?: string;
@@ -59,514 +63,481 @@ const QUICK_REPLIES = [
   },
 ];
 
+function renderTextWithLinks(text: string) {
+  const urlRegex = /(https?:\/\/[^\s]+)/g;
+  const parts = text.split(urlRegex);
+  return parts.map((part, i) =>
+    urlRegex.test(part) ? (
+      <a
+        key={i}
+        href={part}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline text-sky-600 dark:text-sky-400 hover:opacity-80 break-all"
+      >
+        {part}
+      </a>
+    ) : (
+      <React.Fragment key={i}>{part}</React.Fragment>
+    ),
+  );
+}
+
 export const CustomMessagesPage: React.FC = () => {
   const [clients, setClients] = useState<ClientItem[]>([]);
   const [loadingClients, setLoadingClients] = useState(true);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
-  const [consentFilter, setConsentFilter] = useState<string>('ALL');
-
+  const [search, setSearch] = useState('');
+  const [tierFilter, setTierFilter] = useState<'ALL' | 'OPTED_IN' | 'HNI' | 'RETAIL'>('ALL');
   const [selectedClient, setSelectedClient] = useState<ClientItem | null>(null);
+
   const [messages, setMessages] = useState<ClientMessageItem[]>([]);
+  const [windowOpen, setWindowOpen] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
 
-  const [messageText, setMessageText] = useState('');
+  const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [showQuickReplies, setShowQuickReplies] = useState(false);
+  const [showAttachModal, setShowAttachModal] = useState(false);
+  const [attachType, setAttachType] = useState<'image' | 'document'>('image');
+  const [attachUrl, setAttachUrl] = useState('');
+  const [attachFilename, setAttachFilename] = useState('');
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const chatEndRef = useRef<HTMLDivElement>(null);
 
   const fetchClients = async () => {
-    setLoadingClients(true);
     try {
-      const params = new URLSearchParams();
-      params.set('limit', '100');
-      if (searchQuery.trim()) params.set('search', searchQuery.trim());
-      if (categoryFilter !== 'ALL') params.set('categoryTier', categoryFilter);
-      if (consentFilter !== 'ALL') params.set('communicationConsent', consentFilter);
-
-      const res = await apiClient.get<{ data: ClientItem[] }>(`/clients?${params.toString()}`);
-      const valid = (res.data?.data || []).filter((c) => !c.fullName.startsWith('ERASED_'));
-      setClients(valid);
+      setLoadingClients(true);
+      const params: Record<string, any> = { limit: 100 };
+      if (search.trim()) params.search = search.trim();
+      const res = await apiClient.get<{ data: ClientItem[] }>('/clients', { params });
+      const list = Array.isArray(res.data) ? res.data : res.data?.data || [];
+      setClients(list);
+      if (!selectedClient && list.length > 0) {
+        setSelectedClient(list[0]);
+      }
     } catch (err: any) {
-      toast.error('Failed to load clients', err.message || 'Could not retrieve client directory');
+      toast.error('Failed to load clients', err.message);
     } finally {
       setLoadingClients(false);
     }
   };
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchClients();
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [searchQuery, categoryFilter, consentFilter]);
+    const t = setTimeout(fetchClients, 250);
+    return () => clearTimeout(t);
+  }, [search]);
 
-  const fetchClientMessages = async (clientId: string) => {
-    setLoadingMessages(true);
+  const fetchMessages = async (clientId: string, silent = false) => {
     try {
-      const res = await apiClient.get<{ messages: ClientMessageItem[] }>(`/clients/${clientId}/messages`);
+      if (!silent) setLoadingMessages(true);
+      const res = await apiClient.get<{
+        messages: ClientMessageItem[];
+        windowOpen?: boolean;
+      }>(`/clients/${clientId}/messages`);
       setMessages(res.data?.messages || []);
+      setWindowOpen(Boolean(res.data?.windowOpen));
     } catch (err: any) {
-      toast.error('Failed to load messages', err.message || 'Could not fetch conversation history');
-      setMessages([]);
+      if (!silent) toast.error('Failed to load chat history', err.message);
     } finally {
-      setLoadingMessages(false);
+      if (!silent) setLoadingMessages(false);
     }
   };
 
   useEffect(() => {
-    if (selectedClient) {
-      fetchClientMessages(selectedClient.id);
-      const interval = setInterval(() => {
-        apiClient
-          .get<{ messages: ClientMessageItem[] }>(`/clients/${selectedClient.id}/messages`)
-          .then((res) => {
-            if (res.data?.messages) setMessages(res.data.messages);
-          })
-          .catch(() => {});
-      }, 5000);
-      return () => clearInterval(interval);
-    } else {
-      setMessages([]);
-    }
+    if (!selectedClient) return;
+    fetchMessages(selectedClient.id);
+    const interval = setInterval(() => fetchMessages(selectedClient.id, true), 5000);
+    return () => clearInterval(interval);
   }, [selectedClient?.id]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length]);
 
-  const handleSendMessage = async (e?: React.FormEvent) => {
+  const handleSend = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!selectedClient) return;
-    const trimmed = messageText.trim();
-    if (!trimmed) {
-      toast.error('Empty message', 'Please enter a message before sending.');
-      return;
-    }
+    const text = draft.trim();
+    if (!text && !attachUrl.trim()) return;
 
-    setSending(true);
     try {
+      setSending(true);
+      const payload: Record<string, any> = {};
+      if (text) payload.message = text;
+      if (attachUrl.trim()) {
+        payload.mediaUrl = attachUrl.trim();
+        payload.mediaType = attachType;
+        if (attachType === 'document' && attachFilename.trim()) {
+          payload.filename = attachFilename.trim();
+        }
+      }
+
       const res = await apiClient.post<{
         success: boolean;
-        wamid?: string;
         errorMessage?: string;
         item: ClientMessageItem;
-      }>(`/clients/${selectedClient.id}/message`, {
-        message: trimmed,
-      });
+      }>(`/clients/${selectedClient.id}/message`, payload);
 
-      const payload = res.data;
-      if (payload?.item) {
-        setMessages((prev) => [...prev, payload.item]);
+      if (res.data?.item) {
+        setMessages((prev) => [...prev, res.data.item]);
       }
+      setDraft('');
+      setAttachUrl('');
+      setAttachFilename('');
+      setShowAttachModal(false);
 
-      if (payload?.success) {
-        setMessageText('');
-        toast.success('Message Dispatched', `Custom message sent to ${selectedClient.fullName}`);
-      } else {
-        toast.error(
-          'Dispatch Warning',
-          payload?.errorMessage || 'Message logged, but WhatsApp gateway returned an error.'
-        );
+      if (!res.data?.success) {
+        toast.error('Delivery Notice', res.data?.errorMessage || 'Message queued with warning');
       }
     } catch (err: any) {
-      toast.error('Send Failed', err.message || 'Could not dispatch message to client');
+      toast.error('Send Failed', err.response?.data?.message || err.message);
     } finally {
       setSending(false);
     }
   };
 
-  const applyQuickReply = (template: string) => {
-    if (!selectedClient) return;
-    const firstName = selectedClient.fullName.split(' ')[0] || selectedClient.fullName;
-    setMessageText(template.replace(/\{\{name\}\}/g, firstName));
-  };
+  const filteredClients = clients.filter((c) => {
+    if (tierFilter === 'OPTED_IN') return c.communicationConsent === 'OPTED_IN';
+    if (tierFilter === 'HNI') return c.categoryTier === 'HNI';
+    if (tierFilter === 'RETAIL') return c.categoryTier === 'RETAIL';
+    return true;
+  });
 
-  const getInitials = (name: string) =>
-    name
-      .split(' ')
-      .map((n) => n[0])
-      .slice(0, 2)
-      .join('')
-      .toUpperCase();
-
-  const categoryBadgeVariant = (tier: string) => {
-    switch (tier) {
-      case 'HNI':
-        return 'purple';
-      case 'CORPORATE':
-        return 'info';
-      case 'RETAIL':
-        return 'success';
-      default:
-        return 'default';
-    }
+  const renderTicks = (status: string) => {
+    const s = status.toUpperCase();
+    if (s === 'FAILED') return <AlertCircle className="w-3.5 h-3.5 text-rose-500" />;
+    if (s === 'READ') return <CheckCheck className="w-3.5 h-3.5 text-[#53BDEB]" />;
+    if (s === 'DELIVERED') return <CheckCheck className="w-3.5 h-3.5 text-slate-400" />;
+    if (s === 'SENT') return <Check className="w-3.5 h-3.5 text-slate-400" />;
+    return <Clock className="w-3 h-3 text-slate-400" />;
   };
 
   return (
-    <div className="space-y-5 h-[calc(100vh-7.5rem)] flex flex-col">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 flex-shrink-0">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
-            Custom Client Messaging
-          </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            Search or filter clients and send direct personalized WhatsApp replies in real time
-          </p>
-        </div>
-        <button
-          onClick={fetchClients}
-          disabled={loadingClients}
-          className="apple-btn-secondary self-start sm:self-auto"
-          title="Refresh Client Directory"
-        >
-          <RefreshCw className={`w-4 h-4 ${loadingClients ? 'animate-spin' : ''}`} />
-          Refresh Directory
-        </button>
-      </div>
-
-      {/* Main Split View */}
-      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left Pane: Client Search & Filter */}
-        <div className="lg:col-span-4 xl:col-span-4 bg-white/75 dark:bg-[#181A20]/75 backdrop-blur-2xl rounded-[22px] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_4px_24px_rgba(0,0,0,0.04)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.4)] flex flex-col overflow-hidden">
-          {/* Search & Filters Header */}
-          <div className="p-4 border-b border-black/[0.05] dark:border-white/[0.06] space-y-3 flex-shrink-0">
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search name, phone, or email..."
-                className="w-full pl-10 pr-4 py-2 text-xs bg-black/[0.03] dark:bg-white/[0.05] border border-black/[0.06] dark:border-white/[0.08] rounded-xl text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-apple-blue/40 transition-all"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div className="relative">
-                <select
-                  value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value)}
-                  className="w-full px-3 py-1.5 text-[11px] font-medium bg-black/[0.03] dark:bg-white/[0.05] border border-black/[0.06] dark:border-white/[0.08] rounded-xl text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-apple-blue/40"
-                >
-                  <option value="ALL">All Categories</option>
-                  <option value="HNI">HNI</option>
-                  <option value="RETAIL">Retail</option>
-                  <option value="CORPORATE">Corporate</option>
-                  <option value="PROSPECT">Prospect</option>
-                </select>
-              </div>
-              <div className="relative">
-                <select
-                  value={consentFilter}
-                  onChange={(e) => setConsentFilter(e.target.value)}
-                  className="w-full px-3 py-1.5 text-[11px] font-medium bg-black/[0.03] dark:bg-white/[0.05] border border-black/[0.06] dark:border-white/[0.08] rounded-xl text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-apple-blue/40"
-                >
-                  <option value="ALL">All Consent</option>
-                  <option value="OPTED_IN">Opted-In</option>
-                  <option value="OPTED_OUT">Opted-Out</option>
-                  <option value="PENDING">Pending</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between text-[11px] text-slate-400 px-0.5">
-              <span className="flex items-center gap-1">
-                <Filter className="w-3 h-3" /> {clients.length} client{clients.length === 1 ? '' : 's'} found
-              </span>
-            </div>
+    <div className="h-[calc(100vh-7.5rem)] flex rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111B21] shadow-sm">
+      {/* LEFT PANE: WhatsApp Chats Sidebar */}
+      <div className="w-80 sm:w-96 flex flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111B21]">
+        <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 space-y-2.5 bg-slate-50/70 dark:bg-[#202C33]">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <MessageSquare className="w-4 h-4 text-[#00A884]" />
+              WhatsApp Chats
+            </h2>
+            <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+              {filteredClients.length} clients
+            </span>
           </div>
 
-          {/* Client List */}
-          <div className="flex-1 overflow-y-auto divide-y divide-black/[0.04] dark:divide-white/[0.05]">
-            {loadingClients ? (
-              <div className="p-4 space-y-3">
-                {Array.from({ length: 5 }).map((_, i) => (
-                  <div key={i} className="animate-pulse flex items-center gap-3 p-2">
-                    <div className="w-9 h-9 rounded-full bg-slate-200 dark:bg-slate-800" />
-                    <div className="flex-1 space-y-1.5">
-                      <div className="h-3.5 bg-slate-200 dark:bg-slate-800 rounded w-2/3" />
-                      <div className="h-2.5 bg-slate-200 dark:bg-slate-800 rounded w-1/2" />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : clients.length === 0 ? (
-              <div className="p-8 text-center text-slate-400">
-                <User className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                <p className="text-xs font-medium text-slate-600 dark:text-slate-300">No clients match your filter</p>
-                <p className="text-[11px] mt-0.5">Try clearing your search or category filter</p>
-              </div>
-            ) : (
-              clients.map((client) => {
-                const isSelected = selectedClient?.id === client.id;
-                return (
-                  <button
-                    key={client.id}
-                    type="button"
-                    onClick={() => setSelectedClient(client)}
-                    className={`w-full text-left px-4 py-3 flex items-center gap-3 transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-apple-blue/10 dark:bg-apple-blue/15 border-l-2 border-l-apple-blue'
-                        : 'hover:bg-black/[0.02] dark:hover:bg-white/[0.03]'
-                    }`}
-                  >
-                    <div
-                      className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold flex-shrink-0 ${
-                        isSelected
-                          ? 'bg-apple-blue text-white shadow-sm'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      {getInitials(client.fullName)}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                          {client.fullName}
-                        </p>
-                        <Badge variant={categoryBadgeVariant(client.categoryTier) as any}>
-                          {client.categoryTier}
-                        </Badge>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 mt-1">
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
-                          {client.whatsappNumber}
-                        </span>
-                        <span
-                          className={`inline-block w-2 h-2 rounded-full flex-shrink-0 ${
-                            client.communicationConsent === 'OPTED_IN'
-                              ? 'bg-emerald-500'
-                              : client.communicationConsent === 'OPTED_OUT'
-                                ? 'bg-rose-500'
-                                : 'bg-amber-400'
-                          }`}
-                          title={`Consent: ${client.communicationConsent}`}
-                        />
-                      </div>
-                    </div>
-                  </button>
-                );
-              })
-            )}
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search name or +91 number..."
+              className="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg bg-white dark:bg-[#111B21] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-[#00A884]"
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto">
+            {(['ALL', 'OPTED_IN', 'HNI', 'RETAIL'] as const).map((t) => (
+              <button
+                key={t}
+                onClick={() => setTierFilter(t)}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                  tierFilter === t
+                    ? 'bg-[#00A884] text-white'
+                    : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-300/70 dark:hover:bg-slate-700'
+                }`}
+              >
+                {t === 'ALL' ? 'All' : t === 'OPTED_IN' ? 'Opted-In' : t}
+              </button>
+            ))}
           </div>
         </div>
 
-        {/* Right Pane: Conversation & Composer */}
-        <div className="lg:col-span-8 xl:col-span-8 bg-white/75 dark:bg-[#181A20]/75 backdrop-blur-2xl rounded-[22px] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_4px_24px_rgba(0,0,0,0.04)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.4)] flex flex-col overflow-hidden">
-          {!selectedClient ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-              <div className="w-16 h-16 rounded-2xl bg-apple-blue/10 dark:bg-apple-blue/15 flex items-center justify-center mb-4 text-apple-blue dark:text-apple-blue-dark">
-                <MessageSquare className="w-8 h-8 stroke-[1.5]" />
-              </div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                Select a Client to Message
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mt-1.5 leading-relaxed">
-                Search or filter your client directory on the left, select a recipient, and dispatch a personalized WhatsApp message or reply.
-              </p>
-            </div>
+        <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70">
+          {loadingClients ? (
+            <div className="p-6 text-center text-xs text-slate-400">Loading clients...</div>
+          ) : filteredClients.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-400">No matching clients found.</div>
           ) : (
-            <>
-              {/* Selected Client Header */}
-              <div className="px-5 py-3.5 border-b border-black/[0.05] dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-3 flex-shrink-0 bg-black/[0.015] dark:bg-white/[0.02]">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-apple-blue text-white flex items-center justify-center text-xs font-bold shadow-sm">
-                    {getInitials(selectedClient.fullName)}
+            filteredClients.map((c) => {
+              const active = selectedClient?.id === c.id;
+              return (
+                <button
+                  key={c.id}
+                  onClick={() => setSelectedClient(c)}
+                  className={`w-full text-left px-3.5 py-3 flex items-center gap-3 transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-slate-100 dark:bg-[#2A3942]'
+                      : 'hover:bg-slate-50 dark:hover:bg-[#202C33]/60'
+                  }`}
+                >
+                  <div className="w-10 h-10 rounded-full bg-[#00A884]/15 text-[#00A884] font-bold text-sm flex items-center justify-center shrink-0">
+                    {c.fullName.slice(0, 2).toUpperCase()}
                   </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                        {selectedClient.fullName}
-                      </h2>
-                      <Badge variant={categoryBadgeVariant(selectedClient.categoryTier) as any}>
-                        {selectedClient.categoryTier}
-                      </Badge>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      <span className="flex items-center gap-1 font-mono">
-                        <Phone className="w-3 h-3" /> {selectedClient.whatsappNumber}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        {c.fullName}
+                      </p>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                        {c.categoryTier}
                       </span>
-                      {selectedClient.email && (
-                        <span className="flex items-center gap-1">
-                          <Mail className="w-3 h-3" /> {selectedClient.email}
-                        </span>
-                      )}
                     </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold ${
-                      selectedClient.communicationConsent === 'OPTED_IN'
-                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20'
-                        : selectedClient.communicationConsent === 'OPTED_OUT'
-                          ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
-                          : 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20'
-                    }`}
-                  >
-                    {selectedClient.communicationConsent === 'OPTED_IN' ? (
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                    ) : (
-                      <ShieldAlert className="w-3.5 h-3.5" />
-                    )}
-                    {selectedClient.communicationConsent}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => fetchClientMessages(selectedClient.id)}
-                    disabled={loadingMessages}
-                    className="p-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
-                    title="Refresh Messages"
-                  >
-                    <RefreshCw className={`w-4 h-4 ${loadingMessages ? 'animate-spin' : ''}`} />
-                  </button>
-                </div>
-              </div>
-
-              {/* Opt-out Notice */}
-              {selectedClient.communicationConsent === 'OPTED_OUT' && (
-                <div className="px-5 py-2 bg-rose-500/10 border-b border-rose-500/20 text-rose-700 dark:text-rose-300 text-[11px] flex items-center gap-2 flex-shrink-0">
-                  <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
-                  <span>
-                    This client has <strong>OPTED_OUT</strong> of marketing broadcasts. Send direct replies only for active service/compliance inquiries.
-                  </span>
-                </div>
-              )}
-
-              {/* Message History */}
-              <div className="flex-1 overflow-y-auto p-5 space-y-3">
-                {loadingMessages ? (
-                  <div className="flex items-center justify-center h-full text-xs text-slate-400">
-                    <RefreshCw className="w-4 h-4 animate-spin mr-2" /> Loading conversation history...
-                  </div>
-                ) : messages.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center h-full text-center text-slate-400">
-                    <MessageSquare className="w-8 h-8 mb-2 opacity-30" />
-                    <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                      No message history yet
-                    </p>
-                    <p className="text-[11px] mt-0.5">
-                      Write a custom message below to start communicating with {selectedClient.fullName}.
+                    <p className="text-xs text-slate-500 dark:text-slate-400 font-mono truncate mt-0.5">
+                      {c.whatsappNumber}
                     </p>
                   </div>
-                ) : (
-                  messages.map((msg) => {
-                    const isInbound = msg.direction === 'inbound';
-                    return (
-                    <div key={msg.id} className={`flex ${isInbound ? 'justify-start' : 'justify-end'}`}>
-                      <div
-                        className={`max-w-[78%] rounded-2xl px-4 py-2.5 shadow-sm space-y-1 ${
-                          isInbound
-                            ? 'rounded-tl-sm bg-black/[0.05] dark:bg-white/[0.08] text-slate-900 dark:text-white border border-black/[0.05] dark:border-white/[0.08]'
-                            : 'rounded-tr-sm bg-apple-blue text-white'
-                        }`}
-                      >
-                        <div className={`flex items-center justify-between gap-4 text-[10px] ${isInbound ? 'text-slate-500 dark:text-slate-400' : 'text-white/75'}`}>
-                          <span className="font-semibold uppercase tracking-wider">
-                            {isInbound
-                              ? 'Client Inbound'
-                              : msg.type === 'custom'
-                                ? 'Direct Admin Reply'
-                                : msg.campaignType || 'Campaign'}
-                          </span>
-                          <span className="font-mono">
-                            {new Date(msg.timestamp).toLocaleString('en-IN', {
-                              dateStyle: 'short',
-                              timeStyle: 'short',
-                            })}
-                          </span>
-                        </div>
-                        <p className="text-xs leading-relaxed whitespace-pre-wrap">{msg.body}</p>
-                        <div className={`flex items-center justify-between gap-3 pt-0.5 text-[10px] ${isInbound ? 'text-slate-500 dark:text-slate-400' : 'text-white/75'}`}>
-                          <span className="flex items-center gap-1">
-                            {msg.status === 'FAILED' ? (
-                              <>
-                                <AlertCircle className="w-3 h-3 text-rose-200" /> Failed
-                              </>
-                            ) : msg.status === 'QUEUED' ? (
-                              <>
-                                <Clock className="w-3 h-3" /> Queued
-                              </>
-                            ) : (
-                              <>
-                                <CheckCircle2 className={`w-3 h-3 ${isInbound ? 'text-emerald-500' : 'text-emerald-200'}`} /> {msg.status}
-                              </>
-                            )}
-                          </span>
-                          {msg.wamid && (
-                            <span className="font-mono truncate max-w-[140px]" title={msg.wamid}>
-                              {msg.wamid.slice(0, 14)}...
-                            </span>
-                          )}
-                        </div>
-                        {msg.errorMessage && (
-                          <p className="text-[10px] text-rose-200 bg-black/20 rounded px-2 py-1 mt-1">
-                            {msg.errorMessage}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  );
-                  })
-                )}
-                <div ref={messagesEndRef} />
-              </div>
-
-              {/* Quick Replies & Composer */}
-              <div className="p-4 border-t border-black/[0.05] dark:border-white/[0.06] bg-black/[0.015] dark:bg-white/[0.02] space-y-2.5 flex-shrink-0">
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1 flex-shrink-0 mr-1">
-                    <Sparkles className="w-3 h-3 text-apple-blue" /> Quick Replies:
-                  </span>
-                  {QUICK_REPLIES.map((qr) => (
-                    <button
-                      key={qr.label}
-                      type="button"
-                      onClick={() => applyQuickReply(qr.text)}
-                      className="px-2.5 py-1 rounded-full text-[11px] font-medium bg-black/[0.04] dark:bg-white/[0.07] hover:bg-apple-blue/10 hover:text-apple-blue dark:hover:text-apple-blue-dark text-slate-600 dark:text-slate-300 transition-colors whitespace-nowrap cursor-pointer"
-                    >
-                      {qr.label}
-                    </button>
-                  ))}
-                </div>
-
-                <form onSubmit={handleSendMessage} className="flex items-end gap-2.5">
-                  <div className="flex-1 relative">
-                    <textarea
-                      rows={2}
-                      value={messageText}
-                      onChange={(e) => setMessageText(e.target.value)}
-                      onKeyDown={(e) => {
-                        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                          e.preventDefault();
-                          handleSendMessage();
-                        }
-                      }}
-                      placeholder={`Write a custom WhatsApp message to ${selectedClient.fullName}... (Ctrl+Enter to send)`}
-                      maxLength={4096}
-                      className="w-full px-3.5 py-2.5 text-xs bg-white dark:bg-[#121418] border border-black/[0.08] dark:border-white/[0.1] rounded-2xl text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-apple-blue/40 resize-none"
-                    />
-                    <span className="absolute right-3 bottom-2 text-[10px] text-slate-400 font-mono">
-                      {messageText.length}/4096
-                    </span>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={sending || !messageText.trim()}
-                    className="apple-btn-primary h-[54px] px-5 flex items-center gap-2 disabled:opacity-50"
-                  >
-                    <Send className="w-4 h-4" />
-                    {sending ? 'Sending...' : 'Send'}
-                  </button>
-                </form>
-              </div>
-            </>
+                </button>
+              );
+            })
           )}
         </div>
       </div>
+
+      {/* RIGHT PANE: WhatsApp Chat Window */}
+      <div className="flex-1 flex flex-col bg-[#EFEAE2] dark:bg-[#0B141A]">
+        {!selectedClient ? (
+          <div className="flex-1 flex flex-col items-center justify-center text-slate-400 p-8 text-center">
+            <MessageSquare className="w-12 h-12 mb-3 opacity-30" />
+            <p className="text-sm font-medium">Select a client to start chatting on WhatsApp</p>
+          </div>
+        ) : (
+          <>
+            {/* Chat Header */}
+            <div className="px-4 py-2.5 bg-slate-50 dark:bg-[#202C33] border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-full bg-[#00A884] text-white font-bold text-sm flex items-center justify-center shrink-0">
+                  {selectedClient.fullName.slice(0, 2).toUpperCase()}
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    {selectedClient.fullName}
+                  </h3>
+                  <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="font-mono flex items-center gap-1">
+                      <Phone className="w-3 h-3" /> {selectedClient.whatsappNumber}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span
+                  className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border ${
+                    windowOpen
+                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                      : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                  }`}
+                >
+                  {windowOpen ? '24h Free Chat Open' : '24h Window Closed (Template Recommended)'}
+                </span>
+                <button
+                  onClick={() => fetchMessages(selectedClient.id)}
+                  className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-slate-500 dark:text-slate-300 cursor-pointer"
+                  title="Refresh messages"
+                >
+                  <RefreshCw className={`w-4 h-4 ${loadingMessages ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            </div>
+
+            {/* Messages Thread */}
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-2.5">
+              {messages.length === 0 ? (
+                <div className="text-center py-12">
+                  <span className="inline-block px-3 py-1.5 rounded-lg bg-white/80 dark:bg-[#202C33] text-xs text-slate-500 dark:text-slate-400 shadow-xs">
+                    No messages yet. Send a message below to start the conversation.
+                  </span>
+                </div>
+              ) : (
+                messages.map((m) => {
+                  const isOut = m.direction === 'outbound';
+                  return (
+                    <div
+                      key={m.id}
+                      className={`flex ${isOut ? 'justify-end' : 'justify-start'}`}
+                    >
+                      <div
+                        className={`max-w-[78%] sm:max-w-[65%] rounded-xl px-3 py-2 shadow-xs text-[13px] leading-relaxed ${
+                          isOut
+                            ? 'bg-[#D9FDD3] dark:bg-[#005C4B] text-slate-900 dark:text-white rounded-tr-none'
+                            : 'bg-white dark:bg-[#202C33] text-slate-900 dark:text-white rounded-tl-none'
+                        }`}
+                      >
+                        {m.type === 'campaign' && (
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 mb-1 flex items-center gap-1">
+                            <Sparkles className="w-3 h-3" /> Automated Template
+                          </div>
+                        )}
+
+                        {m.mediaUrl && m.mediaType === 'image' && (
+                          <button
+                            type="button"
+                            onClick={() => setLightboxUrl(m.mediaUrl!)}
+                            className="block mb-1.5 rounded-lg overflow-hidden cursor-pointer"
+                          >
+                            <img
+                              src={m.mediaUrl}
+                              alt="Attachment"
+                              className="max-h-64 rounded-lg object-cover"
+                            />
+                          </button>
+                        )}
+
+                        {m.mediaUrl && m.mediaType === 'document' && (
+                          <a
+                            href={m.mediaUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center gap-2 p-2 mb-1.5 rounded-lg bg-black/5 dark:bg-black/20 hover:bg-black/10 transition-colors"
+                          >
+                            <FileText className="w-5 h-5 text-rose-500 shrink-0" />
+                            <span className="text-xs font-medium truncate flex-1">
+                              {m.filename || 'Document.pdf'}
+                            </span>
+                            <ExternalLink className="w-3.5 h-3.5 opacity-60" />
+                          </a>
+                        )}
+
+                        {m.body && (
+                          <p className="whitespace-pre-wrap break-words">
+                            {renderTextWithLinks(m.body)}
+                          </p>
+                        )}
+
+                        <div className="flex items-center justify-end gap-1 mt-1 text-[10px] text-slate-500 dark:text-slate-300/70">
+                          <span>
+                            {new Date(m.timestamp).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                          {isOut && renderTicks(m.status)}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+              <div ref={chatEndRef} />
+            </div>
+
+            {/* Quick Replies Bar */}
+            {showQuickReplies && (
+              <div className="px-4 py-2 bg-white dark:bg-[#202C33] border-t border-slate-200 dark:border-slate-800 flex items-center gap-2 overflow-x-auto">
+                {QUICK_REPLIES.map((qr) => (
+                  <button
+                    key={qr.label}
+                    type="button"
+                    onClick={() => {
+                      setDraft(qr.text.replace(/\{\{name\}\}/g, selectedClient.fullName));
+                      setShowQuickReplies(false);
+                    }}
+                    className="px-3 py-1 rounded-full text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-[#00A884]/15 text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+                  >
+                    {qr.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Attachment Modal Bar */}
+            {showAttachModal && (
+              <div className="px-4 py-2.5 bg-white dark:bg-[#202C33] border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                <select
+                  value={attachType}
+                  onChange={(e) => setAttachType(e.target.value as 'image' | 'document')}
+                  className="px-2.5 py-1.5 rounded-lg text-xs bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700"
+                >
+                  <option value="image">Image (JPG/PNG)</option>
+                  <option value="document">PDF / Document</option>
+                </select>
+                <input
+                  type="url"
+                  value={attachUrl}
+                  onChange={(e) => setAttachUrl(e.target.value)}
+                  placeholder="Paste public HTTPS image/PDF URL..."
+                  className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg text-xs bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700"
+                />
+                {attachType === 'document' && (
+                  <input
+                    type="text"
+                    value={attachFilename}
+                    onChange={(e) => setAttachFilename(e.target.value)}
+                    placeholder="Filename (e.g. Portfolio.pdf)"
+                    className="w-44 px-3 py-1.5 rounded-lg text-xs bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAttachModal(false);
+                    setAttachUrl('');
+                  }}
+                  className="p-1.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {/* Composer */}
+            <form
+              onSubmit={handleSend}
+              className="px-3 py-2.5 bg-slate-50 dark:bg-[#202C33] border-t border-slate-200 dark:border-slate-800 flex items-center gap-2"
+            >
+              <button
+                type="button"
+                onClick={() => setShowQuickReplies((v) => !v)}
+                className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-slate-500 dark:text-slate-300 cursor-pointer"
+                title="Quick Replies"
+              >
+                <Zap className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAttachModal((v) => !v)}
+                className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-slate-500 dark:text-slate-300 cursor-pointer"
+                title="Attach Image or PDF"
+              >
+                <Paperclip className="w-5 h-5" />
+              </button>
+              <input
+                type="text"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder="Type a message..."
+                className="flex-1 px-4 py-2 rounded-full text-sm bg-white dark:bg-[#2A3942] text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-1 focus:ring-[#00A884]"
+              />
+              <button
+                type="submit"
+                disabled={sending || (!draft.trim() && !attachUrl.trim())}
+                className="p-2.5 rounded-full bg-[#00A884] hover:bg-[#008f6f] text-white disabled:opacity-40 transition-colors cursor-pointer"
+                title="Send"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </form>
+          </>
+        )}
+      </div>
+
+      {/* Image Lightbox */}
+      {lightboxUrl && (
+        <div
+          onClick={() => setLightboxUrl(null)}
+          className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4"
+        >
+          <img
+            src={lightboxUrl}
+            alt="Full preview"
+            className="max-w-[90vw] max-h-[85vh] rounded-lg object-contain"
+          />
+        </div>
+      )}
     </div>
   );
 };

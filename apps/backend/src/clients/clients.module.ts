@@ -7,11 +7,12 @@ import { TemplatesModule } from '../templates/templates.module';
 import { ClientsController } from './clients.controller';
 import { ClientsService } from './clients.service';
 import { CsvImportService } from './csv-import.service';
+import { ChatStorageService } from './chat-storage.service';
 
 @Module({
   imports: [PrismaModule, RedisModule, AuditModule, ConfigModule, TemplatesModule],
   controllers: [ClientsController],
-  providers: [ClientsService, CsvImportService],
-  exports: [ClientsService, CsvImportService],
+  providers: [ClientsService, CsvImportService, ChatStorageService],
+  exports: [ClientsService, CsvImportService, ChatStorageService],
 })
 export class ClientsModule {}

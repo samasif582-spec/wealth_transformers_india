@@ -80,11 +80,11 @@ export const ClientImportPage: React.FC = () => {
 
   const downloadSampleCsv = () => {
     const csvContent =
-      'data:text/csv;charset=utf-8,mobileNumber,fullName,dateOfBirth\n' +
-      '+919811122233,Sunil Mittal,23-10-1968\n' +
-      '+919848011223,Kavita Reddy,14-06-1984\n' +
-      '+919825099887,Deepak Mehta,30-01-1992\n' +
-      '+919820123456,Vikramaditya Singhania,12-04-1985\n';
+      'data:text/csv;charset=utf-8,Mobile,Name,Date Of Birth\n' +
+      '9880903417,SHRIPAD HEGDE,3/27/63\n' +
+      '9448393742,DHARMASHREE KAMALAKAR HEGDE,5/17/68\n' +
+      '9845169191,Ramesh Hegde,4/3/69\n' +
+      '9449486734,NIRMALA K OPPANTHAYA,2/14/68\n';
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);

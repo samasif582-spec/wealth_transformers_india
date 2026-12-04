@@ -30,6 +30,8 @@ import { CreateClientDto } from './dto/create-client.dto';
 import { UpdateClientDto } from './dto/update-client.dto';
 import { QueryClientsDto } from './dto/query-clients.dto';
 import { ErasureRequestDto } from './dto/erasure-request.dto';
+import { ChatStorageService, StoredChatMessage } from './chat-storage.service';
+import * as crypto from 'crypto';
 
 export interface PaginatedClientsResponse {
   data: Client[];
@@ -57,6 +59,7 @@ export class ClientsService implements OnModuleInit {
     private readonly csvImportService: CsvImportService,
     private readonly config: ConfigService,
     private readonly metaAdapter: MetaMessagesAdapter,
+    private readonly chatStorage: ChatStorageService,
     @Optional() @Inject('QUEUE_CONFIG') private readonly injectedQueueConfig?: any,
   ) {
     try {
@@ -570,15 +573,8 @@ export class ClientsService implements OnModuleInit {
   async getClientMessages(clientId: string) {
     await this.findOne(clientId);
 
-    const [customLogs, campaignLogs] = await Promise.all([
-      this.prisma.auditLog.findMany({
-        where: {
-          resourceType: 'CUSTOM_MESSAGE',
-          resourceId: clientId,
-        },
-        orderBy: { createdAt: 'asc' },
-        take: 100,
-      }),
+    const [storedMessages, campaignLogs] = await Promise.all([
+      this.chatStorage.getMessages(clientId),
       this.prisma.messageLog.findMany({
         where: { clientId },
         include: {
@@ -591,20 +587,8 @@ export class ClientsService implements OnModuleInit {
       }),
     ]);
 
-    const items = [
-      ...customLogs.map((log) => {
-        const state = (log.afterState as Record<string, any>) || {};
-        return {
-          id: log.id,
-          type: 'custom' as const,
-          direction: (state.direction === 'inbound' ? 'inbound' : 'outbound') as 'inbound' | 'outbound',
-          body: String(state.message || ''),
-          status: String(state.status || 'SENT'),
-          wamid: state.wamid ? String(state.wamid) : undefined,
-          errorMessage: state.errorMessage ? String(state.errorMessage) : undefined,
-          timestamp: log.createdAt.toISOString(),
-        };
-      }),
+    const items: StoredChatMessage[] = [
+      ...storedMessages,
       ...campaignLogs.map((log) => ({
         id: log.id,
         type: 'campaign' as const,
@@ -618,14 +602,31 @@ export class ClientsService implements OnModuleInit {
       })),
     ].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
 
-    return { messages: items };
+    // Calculate 24-hour Customer Service Window from latest inbound message
+    const latestInbound = [...items]
+      .reverse()
+      .find((m) => m.direction === 'inbound');
+    let windowOpen = false;
+    let windowExpiresAt: string | null = null;
+    if (latestInbound) {
+      const expiresMs = new Date(latestInbound.timestamp).getTime() + 24 * 60 * 60 * 1000;
+      windowOpen = Date.now() < expiresMs;
+      windowExpiresAt = new Date(expiresMs).toISOString();
+    }
+
+    return { messages: items, windowOpen, windowExpiresAt };
   }
 
   async sendCustomMessage(
     clientId: string,
-    message: string,
-    actorId?: string,
-    actorRole?: UserRole,
+    payload: {
+      message?: string;
+      mediaUrl?: string;
+      mediaType?: 'image' | 'document';
+      filename?: string;
+    },
+    _actorId?: string,
+    _actorRole?: UserRole,
   ) {
     const client = await this.findOne(clientId);
 
@@ -637,45 +638,44 @@ export class ClientsService implements OnModuleInit {
       throw new BadRequestException('Client does not have a valid WhatsApp number');
     }
 
-    const trimmed = message.trim();
-    const result = await this.metaAdapter.sendTextMessage(client.whatsappNumber, trimmed);
-    const status = result.success ? 'SENT' : 'FAILED';
+    const trimmed = (payload.message || '').trim();
+    if (!trimmed && !payload.mediaUrl) {
+      throw new BadRequestException('Message text or media attachment is required');
+    }
 
-    const log = await this.prisma.auditLog.create({
-      data: {
-        actorId: actorId || null,
-        actorRole: actorRole || null,
-        actionType: AuditActionType.CREATE,
-        resourceType: 'CUSTOM_MESSAGE',
-        resourceId: client.id,
-        afterState: {
-          message: trimmed,
-          wamid: result.wamid || null,
-          status,
-          errorMessage: result.errorMessage || null,
+    const result = payload.mediaUrl && payload.mediaType
+      ? await this.metaAdapter.sendMediaMessage({
           to: client.whatsappNumber,
-        },
-        metadata: {
-          mockMode: result.mockMode,
-        },
-      },
-    });
+          mediaType: payload.mediaType,
+          mediaUrl: payload.mediaUrl,
+          caption: trimmed || undefined,
+          filename: payload.filename,
+        })
+      : await this.metaAdapter.sendTextMessage(client.whatsappNumber, trimmed);
+
+    const status = result.success ? 'SENT' : 'FAILED';
+    const item: StoredChatMessage = {
+      id: crypto.randomUUID(),
+      type: 'custom',
+      direction: 'outbound',
+      body: trimmed || (payload.filename ? `📎 ${payload.filename}` : '📎 Media attachment'),
+      mediaUrl: payload.mediaUrl,
+      mediaType: payload.mediaType,
+      filename: payload.filename,
+      status,
+      wamid: result.wamid,
+      errorMessage: result.errorMessage,
+      timestamp: new Date().toISOString(),
+    };
+
+    await this.chatStorage.appendMessage(client.id, item);
 
     return {
       success: result.success,
       wamid: result.wamid,
       errorMessage: result.errorMessage,
       mockMode: result.mockMode,
-      item: {
-        id: log.id,
-        type: 'custom' as const,
-        direction: 'outbound' as const,
-        body: trimmed,
-        status,
-        wamid: result.wamid,
-        errorMessage: result.errorMessage,
-        timestamp: log.createdAt.toISOString(),
-      },
+      item,
     };
   }
 }
