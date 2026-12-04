@@ -42,7 +42,11 @@ export class MetaMessagesAdapter {
   constructor(private readonly config: ConfigService) {}
 
   public get metaToken(): string {
-    return this.config.get<string>('META_ACCESS_TOKEN') || process.env['META_ACCESS_TOKEN'] || '';
+    const token = this.config.get<string>('META_ACCESS_TOKEN') || process.env['META_ACCESS_TOKEN'] || '';
+    if (this.dispatchMode === 'virtualized' && (!token || token === 'dev_meta_access_token')) {
+      return process.env['WA_SIM_API_KEY'] || 'wa-sim-local-dev-token';
+    }
+    return token;
   }
 
   public get phoneNumberId(): string {

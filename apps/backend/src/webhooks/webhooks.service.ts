@@ -2,6 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ConsentService } from '../consent/consent.service';
 import { LlmReplyService } from '../chat/llm-reply.service';
+import { ChatStorageService } from '../clients/chat-storage.service';
+import * as crypto from 'crypto';
 import { DeliveryStatus, ConsentStatus, ConsentSource, AuditActionType } from '@prisma/client';
 
 const STATUS_RANKS: Record<DeliveryStatus, number> = {
@@ -24,6 +26,7 @@ export class WebhooksService {
     private readonly prisma: PrismaService,
     private readonly consentService: ConsentService,
     private readonly llmReplyService: LlmReplyService,
+    private readonly chatStorage: ChatStorageService,
   ) {}
 
   /**
@@ -80,39 +83,15 @@ export class WebhooksService {
     });
 
     if (!existingLog) {
-      // Also check if this WAMID belongs to a direct custom message in AuditLog
-      const customLogs = await this.prisma.auditLog.findMany({
-        where: {
-          resourceType: 'CUSTOM_MESSAGE',
-          afterState: {
-            path: ['wamid'],
-            equals: wamid,
-          },
-        },
-        take: 1,
-      });
-
-      if (customLogs.length > 0) {
-        const customLog = customLogs[0];
-        const prevState = (customLog.afterState as Record<string, any>) || {};
-        const prevStatus = (prevState.status || 'SENT').toUpperCase() as DeliveryStatus;
-        const prevRank = STATUS_RANKS[prevStatus] ?? 0;
-        const nextRank = STATUS_RANKS[incomingStatus] ?? 0;
-
-        if (nextRank > prevRank) {
-          await this.prisma.auditLog.update({
-            where: { id: customLog.id },
-            data: {
-              afterState: {
-                ...prevState,
-                status: incomingStatus,
-              },
-            },
-          });
-          this.logger.log(`Custom message status updated for ${wamid}: ${prevStatus} -> ${incomingStatus}`);
-        }
+      // Update custom message status in ChatStorageService (disk storage)
+      const updatedOnDisk = await this.chatStorage.updateMessageStatusByWamid(
+        wamid,
+        incomingStatus,
+      );
+      if (updatedOnDisk) {
+        this.logger.log(`Custom message status updated for ${wamid}: -> ${incomingStatus}`);
       } else {
-        this.logger.debug(`No MessageLog found for wamid ${wamid}`);
+        this.logger.debug(`No MessageLog or custom chat message found for wamid ${wamid}`);
       }
       return;
     }
@@ -188,19 +167,14 @@ export class WebhooksService {
       });
 
       if (client) {
-        await this.prisma.auditLog.create({
-          data: {
-            actionType: AuditActionType.CREATE,
-            resourceType: 'CUSTOM_MESSAGE',
-            resourceId: client.id,
-            afterState: {
-              direction: 'inbound',
-              message: rawBody,
-              wamid: msg.id || null,
-              status: 'RECEIVED',
-              from: fromPhone,
-            },
-          },
+        await this.chatStorage.appendMessage(client.id, {
+          id: crypto.randomUUID(),
+          type: 'custom',
+          direction: 'inbound',
+          body: rawBody,
+          status: 'RECEIVED',
+          wamid: msg.id || undefined,
+          timestamp: new Date().toISOString(),
         });
       }
 

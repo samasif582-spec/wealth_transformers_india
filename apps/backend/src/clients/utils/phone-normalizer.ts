@@ -21,7 +21,14 @@ export function normalizeToE164(
     return { valid: false, error: 'Phone number cannot be empty' };
   }
 
-  const trimmed = input.trim().replace(/^0+(?=\d{10}$)/, '');
+  let trimmed = input.trim();
+  if (/^\d+(\.\d+)?[eE]\+\d+$/.test(trimmed)) {
+    trimmed = Number(trimmed).toFixed(0);
+  }
+  trimmed = trimmed.replace(/^0+(?=\d{10}$)/, '');
+  if (/^91\d{10}$/.test(trimmed)) {
+    trimmed = `+${trimmed}`;
+  }
 
   // Reject numbers containing spaces, hyphens, tabs, newlines, or letters
   if (/[ \-\t\r\na-zA-Z]/.test(trimmed)) {

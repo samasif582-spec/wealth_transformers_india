@@ -39,12 +39,47 @@ export const ClientsPage: React.FC = () => {
   const [clients, setClients] = useState<ClientRecord[]>([]);
   const [totalCount, setTotalCount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
+  const [page, setPage] = useState<number>(1);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [consentFilter, setConsentFilter] = useState<string>('ALL');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [eraseTarget, setEraseTarget] = useState<ClientRecord | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [isBulkDeleteOpen, setIsBulkDeleteOpen] = useState(false);
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+
+  const allSelected = clients.length > 0 && clients.every((c) => selectedIds.includes(c.id));
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(clients.map((c) => c.id));
+    }
+  };
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+  const handleBulkDelete = async () => {
+    if (selectedIds.length === 0) return;
+    try {
+      setIsBulkDeleting(true);
+      const res = await apiClient.post<{ deleted: number }>('/clients/bulk-delete', {
+        ids: selectedIds,
+      });
+      toast.success('Clients Deleted', `${res.data?.deleted ?? selectedIds.length} clients removed.`);
+      setSelectedIds([]);
+      setIsBulkDeleteOpen(false);
+      fetchClients();
+    } catch (err: any) {
+      toast.error('Bulk Delete Failed', err.response?.data?.message || err.message);
+    } finally {
+      setIsBulkDeleting(false);
+    }
+  };
 
   const [newClient, setNewClient] = useState({
     fullName: '',
@@ -58,7 +93,7 @@ export const ClientsPage: React.FC = () => {
   const fetchClients = async () => {
     try {
       setLoading(true);
-      const params: any = { limit: 100 };
+      const params: any = { page, limit: 25 };
       if (search.trim()) params.q = search.trim();
       if (categoryFilter !== 'ALL') params.categoryTier = categoryFilter;
       if (consentFilter !== 'ALL') params.communicationConsent = consentFilter;
@@ -76,11 +111,15 @@ export const ClientsPage: React.FC = () => {
   };
 
   useEffect(() => {
+    setPage(1);
+  }, [search, categoryFilter, consentFilter]);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       fetchClients();
     }, 300);
     return () => clearTimeout(timer);
-  }, [search, categoryFilter, consentFilter]);
+  }, [page, search, categoryFilter, consentFilter]);
 
   const handleAddClient = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -162,6 +201,20 @@ export const ClientsPage: React.FC = () => {
   };
 
   const columns: Column<ClientRecord>[] = [
+    {
+      key: 'select',
+      header: '',
+      className: 'w-10',
+      render: (c) => (
+        <input
+          type="checkbox"
+          checked={selectedIds.includes(c.id)}
+          onChange={() => toggleSelectOne(c.id)}
+          className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 cursor-pointer"
+          aria-label={`Select ${c.fullName}`}
+        />
+      ),
+    },
     {
       key: 'fullName',
       header: 'Client Identity',
@@ -275,6 +328,22 @@ export const ClientsPage: React.FC = () => {
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
+          <button
+            onClick={toggleSelectAll}
+            className="apple-btn-secondary"
+            title="Select or deselect all clients on this page"
+          >
+            {allSelected ? 'Deselect All' : 'Select All'}
+          </button>
+          {selectedIds.length > 0 && (
+            <button
+              onClick={() => setIsBulkDeleteOpen(true)}
+              className="px-3.5 py-2 rounded-full text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete Selected ({selectedIds.length})
+            </button>
+          )}
           <Link
             to="/clients/import"
             className="apple-btn-secondary flex items-center gap-2"
@@ -333,7 +402,11 @@ export const ClientsPage: React.FC = () => {
       <DataTable
         columns={columns}
         data={clients}
+        loading={loading}
         total={totalCount}
+        page={page}
+        limit={25}
+        onPageChange={setPage}
         emptyTitle="No clients match your filter criteria"
         emptySubtitle="Try adjusting search terms or add a new client to the registry."
       />
@@ -459,6 +532,17 @@ export const ClientsPage: React.FC = () => {
         message={`Are you sure you want to permanently erase personal data for ${eraseTarget?.fullName}? Under DPDP Act 2023, this will irreversibly pseudonymize the client identity as 'ERASED_${eraseTarget?.id}' and redact all personal message logs.`}
         confirmLabel="Irreversibly Erase Data"
         variant="danger"
+      />
+
+      <ConfirmDialog
+        isOpen={isBulkDeleteOpen}
+        onClose={() => setIsBulkDeleteOpen(false)}
+        onConfirm={handleBulkDelete}
+        title="Bulk Delete Selected Clients"
+        message={`Are you sure you want to delete ${selectedIds.length} selected client(s) from the directory?`}
+        confirmLabel={isBulkDeleting ? 'Deleting...' : `Delete ${selectedIds.length} Clients`}
+        variant="danger"
+        isLoading={isBulkDeleting}
       />
     </div>
   );

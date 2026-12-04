@@ -163,9 +163,10 @@ export class ClientsService implements OnModuleInit {
 
     if (q && q.trim().length > 0) {
       const searchTerm = q.trim();
+      const numericSearch = searchTerm.replace(/[\s\-\(\)]/g, '').replace(/^0+(?=\d{10}$)/, '');
       where.OR = [
         { fullName: { contains: searchTerm, mode: 'insensitive' } },
-        { whatsappNumber: { contains: searchTerm } },
+        { whatsappNumber: { contains: numericSearch || searchTerm } },
         { email: { contains: searchTerm, mode: 'insensitive' } },
       ];
     }
@@ -571,7 +572,7 @@ export class ClientsService implements OnModuleInit {
   }
 
   async getClientMessages(clientId: string) {
-    await this.findOne(clientId);
+    const client = await this.findOne(clientId);
 
     const [storedMessages, campaignLogs] = await Promise.all([
       this.chatStorage.getMessages(clientId),
@@ -579,27 +580,70 @@ export class ClientsService implements OnModuleInit {
         where: { clientId },
         include: {
           campaign: {
-            select: { name: true, campaignType: true },
+            select: {
+              name: true,
+              campaignType: true,
+              template: {
+                select: {
+                  name: true,
+                  versions: {
+                    orderBy: { versionNumber: 'desc' },
+                    take: 1,
+                    select: {
+                      headerText: true,
+                      headerType: true,
+                      bodyText: true,
+                      footerText: true,
+                      variableSchema: true,
+                    },
+                  },
+                },
+              },
+            },
           },
         },
         orderBy: { dispatchedAt: 'asc' },
-        take: 50,
+        take: 100,
       }),
     ]);
 
+    const storedWamids = new Set(
+      storedMessages.map((m) => m.wamid).filter(Boolean),
+    );
+
     const items: StoredChatMessage[] = [
       ...storedMessages,
-      ...campaignLogs.map((log) => ({
-        id: log.id,
-        type: 'campaign' as const,
-        direction: 'outbound' as const,
-        body: log.campaign?.name ? `Campaign: ${log.campaign.name}` : 'Campaign Template Message',
-        campaignType: log.campaign?.campaignType,
-        status: String(log.deliveryStatus),
-        wamid: log.metaMessageId || undefined,
-        errorMessage: log.errorMessage || undefined,
-        timestamp: log.dispatchedAt.toISOString(),
-      })),
+      ...campaignLogs
+        .filter((log) => !log.metaMessageId || !storedWamids.has(log.metaMessageId))
+        .map((log) => {
+          const varValues = (log.variableValues as Record<string, any>) || {};
+          const ver = log.campaign?.template?.versions?.[0];
+          const rawBody =
+            varValues.body ||
+            ver?.bodyText ||
+            (log.campaign?.name ? `Campaign: ${log.campaign.name}` : 'Template Message');
+          const resolvedBody = String(rawBody).replace(/\{\{1\}\}/g, client.fullName);
+          const headline = ver?.headerText ? `${ver.headerText}\n` : '';
+          const schema = (ver?.variableSchema as Record<string, any>) || {};
+          const mediaUrl =
+            ver?.headerType === 'IMAGE' && schema.headerMediaUrl
+              ? String(schema.headerMediaUrl)
+              : undefined;
+
+          return {
+            id: log.id,
+            type: log.campaign ? ('campaign' as const) : ('custom' as const),
+            direction: 'outbound' as const,
+            body: `${headline}${resolvedBody}`,
+            mediaUrl,
+            mediaType: mediaUrl ? ('image' as const) : undefined,
+            campaignType: log.campaign?.campaignType,
+            status: String(log.deliveryStatus),
+            wamid: log.metaMessageId || undefined,
+            errorMessage: log.errorMessage || undefined,
+            timestamp: log.dispatchedAt.toISOString(),
+          };
+        }),
     ].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
 
     // Calculate 24-hour Customer Service Window from latest inbound message
@@ -677,5 +721,16 @@ export class ClientsService implements OnModuleInit {
       mockMode: result.mockMode,
       item,
     };
+  }
+
+  async bulkDelete(ids: string[]): Promise<{ deleted: number }> {
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return { deleted: 0 };
+    }
+    const res = await this.prisma.client.updateMany({
+      where: { id: { in: ids }, deletedAt: null },
+      data: { deletedAt: new Date() },
+    });
+    return { deleted: res.count };
   }
 }

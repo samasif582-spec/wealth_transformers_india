@@ -113,4 +113,9 @@ export class ChatStorageService {
     await fs.writeFile(filePath, buffer);
     return { savedName: safeName, filePath };
   }
+
+  getMediaFilePath(filename: string): string {
+    const safeName = path.basename(filename);
+    return path.join(this.mediaDir, safeName);
+  }
 }

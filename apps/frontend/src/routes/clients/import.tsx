@@ -47,9 +47,24 @@ export const ClientImportPage: React.FC = () => {
       formData.append('file', selectedFile);
 
       setUploadProgress(60);
+      setUploadProgress(5);
+      let processingTimer: ReturnType<typeof setInterval> | null = null;
       const res = await apiClient.post('/clients/import', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 120000,
+        onUploadProgress: (evt) => {
+          if (evt.total) {
+            const pct = Math.min(50, Math.round((evt.loaded / evt.total) * 50));
+            setUploadProgress(pct);
+            if (pct >= 50 && !processingTimer) {
+              processingTimer = setInterval(() => {
+                setUploadProgress((prev) => (prev < 95 ? prev + 3 : prev));
+              }, 400);
+            }
+          }
+        },
       });
+      if (processingTimer) clearInterval(processingTimer);
 
       setUploadProgress(100);
 

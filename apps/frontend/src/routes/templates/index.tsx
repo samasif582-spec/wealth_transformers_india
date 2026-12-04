@@ -22,6 +22,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { ErrorBoundary } from '../../components/ui/ErrorBoundary';
 import { DataTable, Column } from '../../components/ui/DataTable';
 import { Badge } from '../../components/ui/Badge';
 import { Modal } from '../../components/ui/Modal';
@@ -126,6 +127,14 @@ export const TemplatesPage: React.FC = () => {
   const [isImagePickerOpen, setIsImagePickerOpen] = useState(false);
   const [broadcastTemplate, setBroadcastTemplate] = useState<TemplateRecord | null>(null);
   const [isBroadcasting, setIsBroadcasting] = useState(false);
+  const [broadcastProgress, setBroadcastProgress] = useState<{
+    campaignId: string;
+    total: number;
+    sent: number;
+    delivered: number;
+    failed: number;
+    status: string;
+  } | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<TemplateRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -365,12 +374,42 @@ export const TemplatesPage: React.FC = () => {
       const campaignId = createRes.data?.id || createRes.data?.data?.id;
       if (campaignId) {
         await apiClient.post(`/campaigns/${campaignId}/dispatch`);
+        setBroadcastProgress({
+          campaignId,
+          total: 0,
+          sent: 0,
+          delivered: 0,
+          failed: 0,
+          status: 'EXECUTING',
+        });
+
+        let attempts = 0;
+        while (attempts < 120) {
+          attempts++;
+          await new Promise((r) => setTimeout(r, 1200));
+          try {
+            const statRes = await apiClient.get(`/campaigns/${campaignId}`);
+            const c = statRes.data?.data || statRes.data;
+            const total = c?.resolvedRecipientCount || c?._count?.recipients || 0;
+            const logs = Array.isArray(c?.messageLogs) ? c.messageLogs : [];
+            const sent = logs.filter((l: any) => ['SENT', 'DELIVERED', 'READ'].includes(l.deliveryStatus)).length || (c?.status === 'COMPLETED' ? total : 0);
+            const delivered = logs.filter((l: any) => ['DELIVERED', 'READ'].includes(l.deliveryStatus)).length;
+            const failed = logs.filter((l: any) => ['FAILED', 'UNDELIVERABLE'].includes(l.deliveryStatus)).length;
+            const status = c?.status || 'EXECUTING';
+
+            setBroadcastProgress({ campaignId, total, sent, delivered, failed, status });
+            if (status === 'COMPLETED' || (total > 0 && sent + failed >= total)) {
+              break;
+            }
+          } catch {
+            break;
+          }
+        }
       }
       toast.success(
         'Broadcast Dispatched!',
         `Template "${broadcastTemplate.name}" dispatched to all active opted-in clients on WhatsApp.`,
       );
-      setBroadcastTemplate(null);
     } catch (err: any) {
       toast.error('Broadcast Error', err.response?.data?.message || err.message);
     } finally {
@@ -463,6 +502,7 @@ export const TemplatesPage: React.FC = () => {
   ];
 
   return (
+    <ErrorBoundary>
     <div className="space-y-6 max-w-7xl mx-auto">
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -988,24 +1028,76 @@ export const TemplatesPage: React.FC = () => {
               </span>
             </div>
 
+            {broadcastProgress && (
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                <div className="flex items-center justify-between text-xs font-semibold">
+                  <span className="text-slate-700 dark:text-slate-200">
+                    {broadcastProgress.status === 'COMPLETED'
+                      ? 'Broadcast Complete'
+                      : 'Sending Templates in Queue...'}
+                  </span>
+                  <span className="font-mono text-emerald-600 dark:text-emerald-400">
+                    {broadcastProgress.total > 0
+                      ? `${Math.min(100, Math.round(((broadcastProgress.sent + broadcastProgress.failed) / broadcastProgress.total) * 100))}%`
+                      : 'Dispatching...'}
+                  </span>
+                </div>
+                <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-500 transition-all duration-300"
+                    style={{
+                      width: `${
+                        broadcastProgress.total > 0
+                          ? Math.min(100, Math.round(((broadcastProgress.sent + broadcastProgress.failed) / broadcastProgress.total) * 100))
+                          : 20
+                      }%`,
+                    }}
+                  />
+                </div>
+                <div className="grid grid-cols-4 gap-2 text-center text-[11px]">
+                  <div className="p-1.5 rounded-lg bg-white dark:bg-slate-900">
+                    <div className="font-bold text-slate-900 dark:text-white">{broadcastProgress.total}</div>
+                    <div className="text-slate-400">Total</div>
+                  </div>
+                  <div className="p-1.5 rounded-lg bg-white dark:bg-slate-900">
+                    <div className="font-bold text-emerald-600">{broadcastProgress.sent}</div>
+                    <div className="text-slate-400">Sent</div>
+                  </div>
+                  <div className="p-1.5 rounded-lg bg-white dark:bg-slate-900">
+                    <div className="font-bold text-sky-500">{broadcastProgress.delivered}</div>
+                    <div className="text-slate-400">Delivered</div>
+                  </div>
+                  <div className="p-1.5 rounded-lg bg-white dark:bg-slate-900">
+                    <div className="font-bold text-rose-500">{broadcastProgress.failed}</div>
+                    <div className="text-slate-400">Unsent</div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div className="pt-2 flex justify-end gap-3 border-t border-black/5 dark:border-white/5">
               <button
                 type="button"
                 disabled={isBroadcasting}
-                onClick={() => setBroadcastTemplate(null)}
+                onClick={() => {
+                  setBroadcastTemplate(null);
+                  setBroadcastProgress(null);
+                }}
                 className="apple-btn-secondary"
               >
-                Cancel
+                {broadcastProgress?.status === 'COMPLETED' ? 'Close' : 'Cancel'}
               </button>
-              <button
-                type="button"
-                disabled={isBroadcasting}
-                onClick={handleInstantBroadcast}
-                className="apple-btn-primary"
-              >
-                <Send className="w-3.5 h-3.5" />
-                {isBroadcasting ? 'Broadcasting...' : 'Confirm & Send to All Clients'}
-              </button>
+              {!broadcastProgress && (
+                <button
+                  type="button"
+                  disabled={isBroadcasting}
+                  onClick={handleInstantBroadcast}
+                  className="apple-btn-primary"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {isBroadcasting ? 'Broadcasting...' : 'Confirm & Send to All Clients'}
+                </button>
+              )}
             </div>
           </div>
         </Modal>
@@ -1051,5 +1143,6 @@ export const TemplatesPage: React.FC = () => {
         isLoading={isDeleting}
       />
     </div>
+    </ErrorBoundary>
   );
 };

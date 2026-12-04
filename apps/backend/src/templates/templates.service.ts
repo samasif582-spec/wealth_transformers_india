@@ -117,6 +117,7 @@ export class TemplatesService implements OnModuleInit {
       const simUrl = (process.env.WA_SIM_URL || process.env.META_BASE_GRAPH_URL || 'http://localhost:4020').replace(/\/+$/, '');
       await fetch(`${simUrl}/api/templates`, {
         method: 'POST',
+        signal: AbortSignal.timeout(3000),
         headers: {
           'Content-Type': 'application/json',
           Authorization: 'Bearer wa-sim-local-dev-token',

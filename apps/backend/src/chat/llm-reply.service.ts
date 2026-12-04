@@ -4,6 +4,8 @@ import { AuditActionType, TemplateCategory } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { MetaMessagesAdapter } from '../templates/meta-messages.adapter';
+import { ChatStorageService } from '../clients/chat-storage.service';
+import * as crypto from 'crypto';
 
 export interface ChatTurnContext {
   turnCount: number;
@@ -68,6 +70,7 @@ export class LlmReplyService {
     private readonly redis: RedisService,
     private readonly metaAdapter: MetaMessagesAdapter,
     private readonly config: ConfigService,
+    private readonly chatStorage: ChatStorageService,
   ) {}
 
   /**
@@ -240,6 +243,17 @@ export class LlmReplyService {
         // If unmapped phone number, skip or log
         return;
       }
+
+      // Persist exact auto-reply text to ChatStorageService for unified /messages chat
+      await this.chatStorage.appendMessage(client.id, {
+        id: crypto.randomUUID(),
+        type: 'custom',
+        direction: 'outbound',
+        body: text,
+        status: 'SENT',
+        wamid: wamid || undefined,
+        timestamp: new Date().toISOString(),
+      });
 
       // Find or link a system template or service record
       const serviceTemplate = await this.prisma.messageTemplate.findFirst({

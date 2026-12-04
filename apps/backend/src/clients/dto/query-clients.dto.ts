@@ -91,7 +91,7 @@ export class QueryClientsDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  @Max(100)
+  @Max(5000)
   limit?: number = 25;
 
   @IsOptional()

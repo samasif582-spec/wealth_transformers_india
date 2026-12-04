@@ -14,14 +14,19 @@ import {
   HttpStatus,
   ParseUUIDPipe,
   BadRequestException,
+  Res,
+  Req,
 } from '@nestjs/common';
+import { Response, Request } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
+import { Public } from '../common/decorators/public.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { ClientsService } from './clients.service';
+import { ChatStorageService } from './chat-storage.service';
 import { CreateClientDto } from './dto/create-client.dto';
 import { UpdateClientDto } from './dto/update-client.dto';
 import { QueryClientsDto } from './dto/query-clients.dto';
@@ -32,7 +37,10 @@ import { JwtPayload } from '../auth/auth.service';
 @Controller('clients')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class ClientsController {
-  constructor(private readonly clientsService: ClientsService) {}
+  constructor(
+    private readonly clientsService: ClientsService,
+    private readonly chatStorage: ChatStorageService,
+  ) {}
 
   @Get()
   @Roles(UserRole.Super_Admin, UserRole.Admin)
@@ -161,5 +169,49 @@ export class ClientsController {
       actor?.sub,
       actor?.role as UserRole,
     );
+  }
+
+  @Post('bulk-delete')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  bulkDelete(@Body() body: { ids: string[] }) {
+    return this.clientsService.bulkDelete(body?.ids || []);
+  }
+
+  @Post('chat-media')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 16 * 1024 * 1024 },
+    }),
+  )
+  @HttpCode(HttpStatus.OK)
+  async uploadChatMedia(
+    @UploadedFile() file: { originalname: string; buffer: Buffer; mimetype: string },
+    @Req() req: Request,
+  ) {
+    if (!file) {
+      throw new BadRequestException('No file uploaded');
+    }
+    const { savedName } = await this.chatStorage.saveMediaBuffer(
+      file.originalname,
+      file.buffer,
+    );
+    const isImage = file.mimetype.startsWith('image/');
+    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
+    const host = req.get('host');
+    const url = `${proto}://${host}/api/v1/clients/chat-media/${encodeURIComponent(savedName)}`;
+    return {
+      url,
+      mediaType: isImage ? 'image' : 'document',
+      filename: file.originalname,
+    };
+  }
+
+  @Get('chat-media/:filename')
+  @Public()
+  serveChatMedia(@Param('filename') filename: string, @Res() res: Response) {
+    const filePath = this.chatStorage.getMediaFilePath(filename);
+    return res.sendFile(filePath);
   }
 }

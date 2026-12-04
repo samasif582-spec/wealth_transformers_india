@@ -162,7 +162,26 @@ export class CsvImportService {
         if (!firstSheetName || !workbook.Sheets[firstSheetName]) {
           throw new BadRequestException('Workbook contains no readable sheets');
         }
-        csvText = XLSX.utils.sheet_to_csv(workbook.Sheets[firstSheetName]);
+        const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(
+          workbook.Sheets[firstSheetName],
+          { raw: true, defval: '' },
+        );
+        const sanitizedRows = rawRows
+          .filter((r) => Object.values(r).some((v) => String(v ?? '').trim() !== ''))
+          .map((r) => {
+            const out: Record<string, string> = {};
+            for (const [k, v] of Object.entries(r)) {
+              if (typeof v === 'number' && Number.isFinite(v)) {
+                out[k] = Number.isInteger(v) ? v.toFixed(0) : String(v);
+              } else if (v instanceof Date) {
+                out[k] = v.toISOString().split('T')[0];
+              } else {
+                out[k] = String(v ?? '');
+              }
+            }
+            return out;
+          });
+        csvText = Papa.unparse(sanitizedRows);
       } else {
         if (input.buffer) {
           csvText = input.buffer.toString('utf-8');
@@ -194,7 +213,7 @@ export class CsvImportService {
   ): Promise<ImportResult> {
     const parsed = Papa.parse<Record<string, string>>(csvText, {
       header: true,
-      skipEmptyLines: true,
+      skipEmptyLines: 'greedy',
       transformHeader: (h) => h.trim().toLowerCase(),
     });
 
@@ -239,6 +258,8 @@ export class CsvImportService {
     const phoneSet = new Set<string>();
 
     parsed.data.forEach((row, index) => {
+      const hasAnyData = Object.values(row).some((v) => String(v ?? '').trim() !== '');
+      if (!hasAnyData) return;
       const line = index + 2; // Line 1 is header row
 
       // 1. Client Name (supports fullName, name, or firstName + lastName)
@@ -293,6 +314,7 @@ export class CsvImportService {
         : rawPhone.replace(/[\s\-\(\)]/g, '');
 
       const phoneCheck = normalizeToE164(cleanedPhone, 'IN');
+      let isDuplicatePhone = false;
       if (!phoneCheck.valid) {
         validationErrors.push({
           line,
@@ -303,6 +325,7 @@ export class CsvImportService {
         const normalizedPhone = phoneCheck.e164!;
         // Intra-file duplicate phone check
         if (phoneSet.has(normalizedPhone)) {
+          isDuplicatePhone = true;
           validationErrors.push({
             line,
             field: 'whatsapp_number',
@@ -378,7 +401,7 @@ export class CsvImportService {
           'lang',
         ).trim().slice(0, 5) || 'en';
 
-      if (phoneCheck.valid && rawName && validTiers.includes(rawTier)) {
+      if (phoneCheck.valid && !isDuplicatePhone && rawName && validTiers.includes(rawTier)) {
         validatedRows.push({
           fullName: rawName,
           whatsappNumber: phoneCheck.e164!,
@@ -391,8 +414,8 @@ export class CsvImportService {
       }
     });
 
-    // ─── ATOMIC ERROR REPORTING ───────────────────────────────────────────────
-    if (validationErrors.length > 0) {
+    // ─── NON-BLOCKING VALIDATION: Only abort if zero valid rows exist ──────
+    if (validatedRows.length === 0) {
       return {
         success: false,
         imported: 0,
@@ -400,34 +423,40 @@ export class CsvImportService {
       };
     }
 
-    // ─── PASS 2: Transactional Batch Persistence ──────────────────────────────
+    // ─── PASS 2: Queued 100-Row Chunked Persistence ───────────────────────────
+    const BATCH_SIZE = 100;
     try {
-      await this.prisma.$transaction(async (tx) => {
-        for (const item of validatedRows) {
-          const client = await tx.client.upsert({
-            where: { whatsappNumber: item.whatsappNumber },
-            create: {
-              fullName: item.fullName,
-              whatsappNumber: item.whatsappNumber,
-              email: item.email,
-              categoryTier: item.categoryTier,
-              preferredLanguage: item.preferredLanguage,
-              dateOfBirth: item.dateOfBirth,
-              communicationConsent: item.consentStatus,
-              accountStatus: AccountStatus.ACTIVE,
-            },
-            update: {
-              fullName: item.fullName,
-              email: item.email,
-              categoryTier: item.categoryTier,
-              preferredLanguage: item.preferredLanguage,
-              dateOfBirth: item.dateOfBirth,
-            },
-          });
+      for (let i = 0; i < validatedRows.length; i += BATCH_SIZE) {
+        const chunk = validatedRows.slice(i, i + BATCH_SIZE);
+        await this.prisma.$transaction(async (tx) => {
+          for (const item of chunk) {
+            const client = await tx.client.upsert({
+              where: { whatsappNumber: item.whatsappNumber },
+              create: {
+                fullName: item.fullName,
+                whatsappNumber: item.whatsappNumber,
+                email: item.email,
+                categoryTier: item.categoryTier,
+                preferredLanguage: item.preferredLanguage,
+                dateOfBirth: item.dateOfBirth,
+                communicationConsent: item.consentStatus,
+                accountStatus: AccountStatus.ACTIVE,
+              },
+              update: {
+                fullName: item.fullName,
+                email: item.email,
+                categoryTier: item.categoryTier,
+                preferredLanguage: item.preferredLanguage,
+                dateOfBirth: item.dateOfBirth,
+                communicationConsent: item.consentStatus,
+                accountStatus: AccountStatus.ACTIVE,
+                deletedAt: null,
+              },
+            });
 
-          // Insert immutable consent record for import
-          await tx.whatsappConsent.create({
-            data: {
+            // Insert immutable consent record for import
+            await tx.whatsappConsent.create({
+              data: {
               clientId: client.id,
               consentStatus: item.consentStatus,
               consentSource: 'IMPORT',
@@ -437,6 +466,7 @@ export class CsvImportService {
           });
         }
       });
+      }
 
       // Audit log after successful import
       await this.auditService.log({
@@ -453,6 +483,7 @@ export class CsvImportService {
       return {
         success: true,
         imported: validatedRows.length,
+        errors: validationErrors,
       };
     } catch (err: any) {
       this.logger.error(`Import persistence failed for ${filename}: ${err.message}`, err.stack);
