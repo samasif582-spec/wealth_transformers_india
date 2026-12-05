@@ -15,7 +15,7 @@ describe('UsersService', () => {
     id: 'user-uuid-1',
     email: 'operator@wealthtrade.in',
     fullName: 'Test Operator',
-    role: UserRole.Operator,
+    role: UserRole.Admin,
     accountStatus: AccountStatus.ACTIVE,
     failedLoginCount: 0,
     lockedAt: null,
@@ -71,7 +71,7 @@ describe('UsersService', () => {
         email: 'newuser@wealthtrade.in',
         fullName: 'New User',
         password: 'Password@123',
-        role: UserRole.Operator,
+        role: UserRole.Admin,
       };
 
       const result = await service.create(dto, 'admin-id', UserRole.Admin);
@@ -80,7 +80,7 @@ describe('UsersService', () => {
         expect.objectContaining({
           data: expect.objectContaining({
             email: 'newuser@wealthtrade.in',
-            role: UserRole.Operator,
+            role: UserRole.Admin,
             passwordHash: expect.any(String),
           }),
         }),
@@ -110,7 +110,7 @@ describe('UsersService', () => {
           email: 'operator@wealthtrade.in',
           fullName: 'Duplicate',
           password: 'Password@123',
-          role: UserRole.Operator,
+          role: UserRole.Admin,
         }),
       ).rejects.toThrow(ConflictException);
     });
@@ -144,7 +144,7 @@ describe('UsersService', () => {
       prisma.user.findMany.mockResolvedValue([mockUser]);
 
       await service.findAll({
-        role: UserRole.Operator,
+        role: UserRole.Admin,
         status: AccountStatus.ACTIVE,
         q: 'operator',
       });
@@ -153,7 +153,7 @@ describe('UsersService', () => {
         expect.objectContaining({
           where: expect.objectContaining({
             deletedAt: null,
-            role: UserRole.Operator,
+            role: UserRole.Admin,
             accountStatus: AccountStatus.ACTIVE,
             OR: [
               { email: { contains: 'operator', mode: 'insensitive' } },

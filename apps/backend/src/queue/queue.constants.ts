@@ -26,6 +26,16 @@ export const DEFAULT_JOB_OPTIONS: DefaultJobOptions = {
   removeOnFail: { age: 604800 },      // Keep failed jobs for 7d
 };
 
+/**
+ * Returns true for private internal-network Redis hostnames (e.g. Render Key Value `red-*`
+ * or Docker Compose service names without dots), where Render/Docker injects `redis://` over
+ * an isolated private network. Public/external hosts (with dots) must use `rediss://`.
+ */
+export function isPrivateInternalRedisHost(hostname: string): boolean {
+  if (!hostname) return false;
+  return !hostname.includes('.') && hostname !== 'localhost';
+}
+
 export function getRedisConnection(config: ConfigService): ConnectionOptions {
   const isProd = config.get<string>('NODE_ENV') === 'production';
   const redisUrl = config.get<string>('REDIS_URL', 'redis://localhost:6379');
@@ -44,8 +54,8 @@ export function getRedisConnection(config: ConfigService): ConnectionOptions {
     };
   }
 
-  if (isProd && url.protocol !== 'rediss:') {
-    throw new Error('REDIS_URL must use rediss:// (TLS) in production (fail-closed)');
+  if (isProd && url.protocol !== 'rediss:' && !isPrivateInternalRedisHost(url.hostname)) {
+    throw new Error('REDIS_URL must use rediss:// (TLS) for external Redis hosts in production (fail-closed)');
   }
 
   return {

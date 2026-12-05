@@ -20,7 +20,7 @@ describe('AuthService', () => {
     email: 'operator@wealthtrade.in',
     passwordHash: '',
     fullName: 'Test Operator',
-    role: UserRole.Operator,
+    role: UserRole.Admin,
     accountStatus: AccountStatus.ACTIVE,
     failedLoginCount: 0,
     lockedAt: null,

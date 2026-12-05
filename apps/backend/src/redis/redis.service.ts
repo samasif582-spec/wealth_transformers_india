@@ -1,6 +1,7 @@
 import { Injectable, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
+import { isPrivateInternalRedisHost } from '../queue/queue.constants';
 
 @Injectable()
 export class RedisService implements OnModuleInit, OnModuleDestroy {
@@ -14,8 +15,8 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
     if (redisUrl) {
       const parsed = new URL(redisUrl);
-      if (isProd && parsed.protocol !== 'rediss:') {
-        throw new Error('REDIS_URL must use rediss:// (TLS) in production (fail-closed)');
+      if (isProd && parsed.protocol !== 'rediss:' && !isPrivateInternalRedisHost(parsed.hostname)) {
+        throw new Error('REDIS_URL must use rediss:// (TLS) for external Redis hosts in production (fail-closed)');
       }
       this.client = new Redis(redisUrl, {
         ...(parsed.protocol === 'rediss:' ? { tls: { rejectUnauthorized: true } } : {}),
