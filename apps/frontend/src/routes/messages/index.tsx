@@ -22,7 +22,7 @@ import { Badge } from '../../components/ui/Badge';
 import { ErrorBoundary } from '../../components/ui/ErrorBoundary';
 import { MessageBubble, ClientMessageItem, renderTicks } from './MessageBubble';
 import { ChatComposer, PendingAttachment } from './ChatComposer';
-import { getCachedValue, setCachedValue } from './chat-cache';
+import { getCachedValue, getCachedValueSync, setCachedValue, pickHigherStatus } from './chat-cache';
 
 interface ClientChatItem {
   id: string;
@@ -197,16 +197,25 @@ export const CustomMessagesPage: React.FC = () => {
     },
   });
 
-  // Cold-start IndexedDB hydration for sidebar
+  // Cold-start localStorage + IndexedDB hydration for sidebar
   useEffect(() => {
     if (debouncedSearch || tierFilter !== 'ALL') return;
-    void getCachedValue<{ data: ClientChatItem[]; total: number; hasMore: boolean }>(
-      'wt:chat-list:ALL',
-    ).then((cached) => {
-      if (cached && !queryClient.getQueryData(chatListKey)) {
-        queryClient.setQueryData(chatListKey, cached);
+    if (!queryClient.getQueryData(chatListKey)) {
+      const syncCached = getCachedValueSync<{ data: ClientChatItem[]; total: number; hasMore: boolean }>(
+        'wt:chat-list:ALL',
+      );
+      if (syncCached) {
+        queryClient.setQueryData(chatListKey, syncCached);
+        return;
       }
-    });
+      void getCachedValue<{ data: ClientChatItem[]; total: number; hasMore: boolean }>(
+        'wt:chat-list:ALL',
+      ).then((cached) => {
+        if (cached && !queryClient.getQueryData(chatListKey)) {
+          queryClient.setQueryData(chatListKey, cached);
+        }
+      });
+    }
   }, []);
 
   const clients = [...(chatListData?.data || []), ...extraClients];
@@ -220,7 +229,7 @@ export const CustomMessagesPage: React.FC = () => {
     }
   }, [clients.length, selectedClient]);
 
-  // Active Client Messages Query (0ms cache switch + IndexedDB)
+  // Active Client Messages Query (0ms localStorage/IndexedDB render + background DB sync on every visit)
   const activeClientId = selectedClient?.id;
   const {
     data: msgData,
@@ -229,14 +238,34 @@ export const CustomMessagesPage: React.FC = () => {
   } = useQuery<MessagesPayload>({
     queryKey: ['messages', activeClientId],
     enabled: Boolean(activeClientId),
-    staleTime: 60_000,
+    staleTime: 0,
+    refetchOnMount: 'always',
     queryFn: async () => {
       const res = await apiClient.get<MessagesPayload>(
         `/clients/${activeClientId}/messages`,
         { params: { limit: 50 } },
       );
+      const serverMessages = res.data?.messages || [];
+      const current = queryClient.getQueryData<MessagesPayload>(['messages', activeClientId]);
+      const serverIds = new Set(serverMessages.map((m) => m.id));
+      const serverWamids = new Set(serverMessages.map((m) => m.wamid).filter(Boolean));
+      // Preserve higher status if SSE beat the DB query, and keep any in-flight optimistic messages
+      const reconciledServer = serverMessages.map((sm) => {
+        const localMatch = current?.messages.find(
+          (lm) => lm.id === sm.id || (sm.wamid && lm.wamid === sm.wamid),
+        );
+        return localMatch
+          ? { ...sm, status: pickHigherStatus(localMatch.status, sm.status) }
+          : sm;
+      });
+      const inFlightOptimistic = (current?.messages || []).filter(
+        (lm) =>
+          lm.id.startsWith('optimistic-') &&
+          !serverIds.has(lm.id) &&
+          (!lm.wamid || !serverWamids.has(lm.wamid)),
+      );
       const payload: MessagesPayload = {
-        messages: res.data?.messages || [],
+        messages: [...reconciledServer, ...inFlightOptimistic],
         hasMore: Boolean(res.data?.hasMore),
         windowOpen: Boolean(res.data?.windowOpen),
         windowExpiresAt: res.data?.windowExpiresAt || null,
@@ -251,10 +280,15 @@ export const CustomMessagesPage: React.FC = () => {
     },
   });
 
-  // Hydrate messages from IndexedDB on chat switch for 0ms cold render
+  // Hydrate messages synchronously from localStorage (then IndexedDB) on chat switch
   useEffect(() => {
     if (!activeClientId) return;
     if (!queryClient.getQueryData(['messages', activeClientId])) {
+      const syncCached = getCachedValueSync<MessagesPayload>(`wt:msgs:${activeClientId}`);
+      if (syncCached) {
+        queryClient.setQueryData(['messages', activeClientId], syncCached);
+        return;
+      }
       void getCachedValue<MessagesPayload>(`wt:msgs:${activeClientId}`).then((cached) => {
         if (cached && !queryClient.getQueryData(['messages', activeClientId])) {
           queryClient.setQueryData(['messages', activeClientId], cached);
@@ -319,19 +353,33 @@ export const CustomMessagesPage: React.FC = () => {
 
           queryClient.setQueryData<MessagesPayload>(['messages', evt.clientId], (old) => {
             if (!old) return old;
-            const exists = old.messages.some(
-              (x) => x.id === m.id || (m.wamid && x.wamid === m.wamid),
+            const existingIdx = old.messages.findIndex(
+              (x) =>
+                x.id === m.id ||
+                (evt.clientMessageId && x.id === evt.clientMessageId) ||
+                (m.wamid && x.wamid === m.wamid),
             );
-            if (exists) return old;
-            return {
+            let nextMessages: ClientMessageItem[];
+            if (existingIdx !== -1) {
+              nextMessages = old.messages.map((x, idx) =>
+                idx === existingIdx
+                  ? { ...x, ...m, status: pickHigherStatus(x.status, m.status) }
+                  : x,
+              );
+            } else {
+              nextMessages = [...old.messages, m];
+            }
+            const nextPayload: MessagesPayload = {
               ...old,
-              messages: [...old.messages, m],
+              messages: nextMessages,
               windowOpen: m.direction === 'inbound' ? true : old.windowOpen,
               windowExpiresAt:
                 m.direction === 'inbound'
                   ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
                   : old.windowExpiresAt,
             };
+            void setCachedValue(`wt:msgs:${evt.clientId}`, nextPayload);
+            return nextPayload;
           });
 
           if (evt.clientId === activeId && isNearBottom()) {
@@ -366,18 +414,23 @@ export const CustomMessagesPage: React.FC = () => {
           const patchMsg = evt.message as Partial<ClientMessageItem> | undefined;
           queryClient.setQueryData<MessagesPayload>(['messages', evt.clientId], (old) => {
             if (!old) return old;
-            return {
+            const nextPayload: MessagesPayload = {
               ...old,
               messages: old.messages.map((m) => {
-                if (patchMsg?.id && m.id === patchMsg.id) {
-                  return { ...m, ...patchMsg };
-                }
-                if (evt.wamid && m.wamid === evt.wamid) {
-                  return { ...m, status: evt.status };
-                }
-                return m;
+                const isMatch =
+                  (patchMsg?.id && m.id === patchMsg.id) ||
+                  (evt.clientMessageId && m.id === evt.clientMessageId) ||
+                  (evt.wamid && m.wamid === evt.wamid);
+                if (!isMatch) return m;
+                return {
+                  ...m,
+                  ...(patchMsg || {}),
+                  status: pickHigherStatus(m.status, patchMsg?.status || evt.status),
+                };
               }),
             };
+            void setCachedValue(`wt:msgs:${evt.clientId}`, nextPayload);
+            return nextPayload;
           });
 
           queryClient.setQueryData<{ data: ClientChatItem[]; total: number; hasMore: boolean }>(
@@ -387,7 +440,9 @@ export const CustomMessagesPage: React.FC = () => {
               return {
                 ...old,
                 data: old.data.map((c) =>
-                  c.id === evt.clientId ? { ...c, lastMessageStatus: evt.status } : c,
+                  c.id === evt.clientId
+                    ? { ...c, lastMessageStatus: pickHigherStatus(c.lastMessageStatus || undefined, evt.status) }
+                    : c,
                 ),
               };
             },
@@ -575,7 +630,9 @@ export const CustomMessagesPage: React.FC = () => {
           uploadedMedia = upRes.data;
         }
 
-        const payload: Record<string, any> = {};
+        const payload: Record<string, any> = {
+          clientMessageId: tempId,
+        };
         if (text) payload.message = text;
         if (uploadedMedia) {
           payload.mediaUrl = uploadedMedia.url;
@@ -594,13 +651,25 @@ export const CustomMessagesPage: React.FC = () => {
           const serverItem = res.data.item;
           queryClient.setQueryData<MessagesPayload>(['messages', targetClient.id], (old) => {
             if (!old) return old;
-            const exists = old.messages.some((m) => m.id === serverItem.id);
-            return {
-              ...old,
-              messages: exists
-                ? old.messages.filter((m) => m.id !== tempId)
-                : old.messages.map((m) => (m.id === tempId ? serverItem : m)),
+            const existingServer = old.messages.find((m) => m.id === serverItem.id);
+            const existingTemp = old.messages.find((m) => m.id === tempId);
+            const bestStatus = pickHigherStatus(
+              existingServer?.status || existingTemp?.status,
+              serverItem.status,
+            );
+            const mergedItem: ClientMessageItem = {
+              ...(existingServer || serverItem),
+              ...serverItem,
+              status: bestStatus,
             };
+            const nextMessages = existingServer
+              ? old.messages
+                  .filter((m) => m.id !== tempId)
+                  .map((m) => (m.id === serverItem.id ? mergedItem : m))
+              : old.messages.map((m) => (m.id === tempId ? mergedItem : m));
+            const nextPayload: MessagesPayload = { ...old, messages: nextMessages };
+            void setCachedValue(`wt:msgs:${targetClient.id}`, nextPayload);
+            return nextPayload;
           });
         }
       } catch (err: any) {

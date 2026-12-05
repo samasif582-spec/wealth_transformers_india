@@ -1,6 +1,28 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const STATUS_RANKS: Record<string, number> = {
+  QUEUED: 0,
+  SENT: 1,
+  DELIVERED: 2,
+  READ: 3,
+  FAILED: 4,
+  UNDELIVERABLE: 5,
+  RECEIVED: 6,
+};
+
+function canAdvanceStatus(current: string | undefined, next: string | undefined): boolean {
+  if (!next) return false;
+  if (!current) return true;
+  const curRank = STATUS_RANKS[current.toUpperCase()] ?? -1;
+  const nextRank = STATUS_RANKS[next.toUpperCase()] ?? -1;
+  return nextRank > curRank;
+}
 
 export interface StoredChatMessage {
   id: string;
@@ -37,7 +59,7 @@ export class ChatStorageService implements OnModuleInit {
   > | null = null;
   private readonly wamidToClient = new Map<string, string>();
 
-  constructor() {
+  constructor(@Optional() private readonly prisma?: PrismaService) {
     this.baseDir =
       process.env.CHAT_STORAGE_DIR ||
       path.resolve(process.cwd(), 'data', 'chats');
@@ -78,7 +100,28 @@ export class ChatStorageService implements OnModuleInit {
     return path.join(this.baseDir, `${safeId}.json`);
   }
 
-  async getMessages(clientId: string): Promise<StoredChatMessage[]> {
+  private mapDbRow(row: any): StoredChatMessage {
+    return {
+      id: row.id,
+      type: row.type === 'campaign' ? 'campaign' : 'custom',
+      direction: row.direction === 'inbound' ? 'inbound' : 'outbound',
+      body: row.body,
+      mediaUrl: row.mediaUrl || undefined,
+      mediaType: row.mediaType || undefined,
+      filename: row.filename || undefined,
+      status: row.status,
+      wamid: row.wamid || undefined,
+      errorMessage: row.errorMessage || undefined,
+      campaignType: row.campaignType || undefined,
+      campaignName: row.campaignName || undefined,
+      footerText: row.footerText || undefined,
+      buttons: Array.isArray(row.buttons) ? (row.buttons as any) : undefined,
+      readAt: row.readAt ? new Date(row.readAt).toISOString() : undefined,
+      timestamp: new Date(row.createdAt).toISOString(),
+    };
+  }
+
+  private async readDiskMessages(clientId: string): Promise<StoredChatMessage[]> {
     try {
       const filePath = this.getChatFilePath(clientId);
       const raw = await fs.readFile(filePath, 'utf-8');
@@ -87,6 +130,59 @@ export class ChatStorageService implements OnModuleInit {
     } catch {
       return [];
     }
+  }
+
+  async getMessages(clientId: string): Promise<StoredChatMessage[]> {
+    if (this.prisma) {
+      try {
+        const rows = await this.prisma.chatMessage.findMany({
+          where: { clientId },
+          orderBy: { createdAt: 'asc' },
+        });
+        if (rows.length > 0) {
+          return rows.map((r) => this.mapDbRow(r));
+        }
+        // Backfill legacy disk messages once if DB is empty for this client
+        const diskMsgs = await this.readDiskMessages(clientId);
+        if (diskMsgs.length > 0) {
+          for (const m of diskMsgs) {
+            const validId = UUID_REGEX.test(m.id) ? m.id : undefined;
+            await this.prisma.chatMessage
+              .create({
+                data: {
+                  ...(validId ? { id: validId } : {}),
+                  clientId,
+                  type: m.type || 'custom',
+                  direction: m.direction,
+                  body: m.body || '',
+                  mediaUrl: m.mediaUrl || null,
+                  mediaType: m.mediaType || null,
+                  filename: m.filename || null,
+                  status: m.status || 'SENT',
+                  wamid: m.wamid || null,
+                  errorMessage: m.errorMessage || null,
+                  campaignType: m.campaignType || null,
+                  campaignName: m.campaignName || null,
+                  footerText: m.footerText || null,
+                  buttons: m.buttons ? (m.buttons as any) : undefined,
+                  readAt: m.readAt ? new Date(m.readAt) : null,
+                  createdAt: m.timestamp ? new Date(m.timestamp) : new Date(),
+                },
+              })
+              .catch(() => {});
+          }
+          const backfilled = await this.prisma.chatMessage.findMany({
+            where: { clientId },
+            orderBy: { createdAt: 'asc' },
+          });
+          return backfilled.map((r) => this.mapDbRow(r));
+        }
+        return [];
+      } catch (err: any) {
+        this.logger.warn(`DB getMessages failed for ${clientId}, falling back to disk: ${err.message}`);
+      }
+    }
+    return this.readDiskMessages(clientId);
   }
 
   private updateCacheForClient(clientId: string, messages: StoredChatMessage[]) {
@@ -152,12 +248,21 @@ export class ChatStorageService implements OnModuleInit {
   async markInboundAsRead(clientId: string): Promise<void> {
     return this.withClientLock(clientId, async () => {
       try {
-        const existing = await this.getMessages(clientId);
+        const now = new Date();
+        if (this.prisma) {
+          await this.prisma.chatMessage
+            .updateMany({
+              where: { clientId, direction: 'inbound', readAt: null },
+              data: { readAt: now },
+            })
+            .catch(() => {});
+        }
+        const existing = await this.readDiskMessages(clientId);
         let changed = false;
-        const now = new Date().toISOString();
+        const nowIso = now.toISOString();
         for (const m of existing) {
           if (m.direction === 'inbound' && !m.readAt) {
-            m.readAt = now;
+            m.readAt = nowIso;
             changed = true;
           }
         }
@@ -166,7 +271,7 @@ export class ChatStorageService implements OnModuleInit {
             this.getChatFilePath(clientId),
             JSON.stringify(existing),
             'utf-8',
-          );
+          ).catch(() => {});
           this.updateCacheForClient(clientId, existing);
         }
       } catch {
@@ -182,9 +287,30 @@ export class ChatStorageService implements OnModuleInit {
   ): Promise<number> {
     let removed = 0;
     const wamidSet = new Set(wamids.filter(Boolean));
+    if (this.prisma && clientIds.length > 0) {
+      const orClauses: any[] = [];
+      if (wamidSet.size > 0) {
+        orClauses.push({ wamid: { in: Array.from(wamidSet) } });
+      }
+      if (campaignName) {
+        orClauses.push({ campaignName });
+      }
+      if (orClauses.length > 0) {
+        const res = await this.prisma.chatMessage
+          .deleteMany({
+            where: {
+              clientId: { in: clientIds },
+              type: 'campaign',
+              OR: orClauses,
+            },
+          })
+          .catch(() => ({ count: 0 }));
+        removed += res.count;
+      }
+    }
     for (const clientId of clientIds) {
       try {
-        const existing = await this.getMessages(clientId);
+        const existing = await this.readDiskMessages(clientId);
         if (existing.length === 0) continue;
         const filtered = existing.filter((m) => {
           if (m.type !== 'campaign') return true;
@@ -193,7 +319,7 @@ export class ChatStorageService implements OnModuleInit {
           return true;
         });
         if (filtered.length !== existing.length) {
-          removed += existing.length - filtered.length;
+          if (!this.prisma) removed += existing.length - filtered.length;
           if (filtered.length === 0) {
             await fs.unlink(this.getChatFilePath(clientId)).catch(() => {});
           } else {
@@ -201,7 +327,7 @@ export class ChatStorageService implements OnModuleInit {
               this.getChatFilePath(clientId),
               JSON.stringify(filtered, null, 2),
               'utf-8',
-            );
+            ).catch(() => {});
           }
           this.updateCacheForClient(clientId, filtered);
         }
@@ -217,14 +343,42 @@ export class ChatStorageService implements OnModuleInit {
     message: StoredChatMessage,
   ): Promise<void> {
     return this.withClientLock(clientId, async () => {
-      await this.ensureDirs();
-      const existing = await this.getMessages(clientId);
+      if (this.prisma) {
+        try {
+          const validId = UUID_REGEX.test(message.id) ? message.id : undefined;
+          const created = await this.prisma.chatMessage.create({
+            data: {
+              ...(validId ? { id: validId } : {}),
+              clientId,
+              type: message.type || 'custom',
+              direction: message.direction,
+              body: message.body || '',
+              mediaUrl: message.mediaUrl || null,
+              mediaType: message.mediaType || null,
+              filename: message.filename || null,
+              status: message.status || 'QUEUED',
+              wamid: message.wamid || null,
+              errorMessage: message.errorMessage || null,
+              campaignType: message.campaignType || null,
+              campaignName: message.campaignName || null,
+              footerText: message.footerText || null,
+              buttons: message.buttons ? (message.buttons as any) : undefined,
+              readAt: message.readAt ? new Date(message.readAt) : null,
+              createdAt: message.timestamp ? new Date(message.timestamp) : new Date(),
+            },
+          });
+          message.id = created.id;
+        } catch (err: any) {
+          this.logger.warn(`DB appendMessage failed for ${clientId}: ${err.message}`);
+        }
+      }
+
+      await this.ensureDirs().catch(() => {});
+      const existing = await this.readDiskMessages(clientId);
       existing.push(message);
-      await fs.writeFile(
-        this.getChatFilePath(clientId),
-        JSON.stringify(existing),
-        'utf-8',
-      );
+      await fs
+        .writeFile(this.getChatFilePath(clientId), JSON.stringify(existing), 'utf-8')
+        .catch(() => {});
       this.updateCacheForClient(clientId, existing);
     });
   }
@@ -236,17 +390,43 @@ export class ChatStorageService implements OnModuleInit {
   ): Promise<StoredChatMessage | null> {
     return this.withClientLock(clientId, async () => {
       try {
-        const existing = await this.getMessages(clientId);
+        let updatedRow: StoredChatMessage | null = null;
+        if (this.prisma && UUID_REGEX.test(messageId)) {
+          const current = await this.prisma.chatMessage.findUnique({
+            where: { id: messageId },
+          });
+          if (current) {
+            const nextStatus =
+              patch.status && canAdvanceStatus(current.status, patch.status)
+                ? patch.status
+                : current.status;
+            const saved = await this.prisma.chatMessage.update({
+              where: { id: messageId },
+              data: {
+                status: nextStatus,
+                wamid: patch.wamid ?? current.wamid,
+                errorMessage: patch.errorMessage ?? current.errorMessage,
+              },
+            });
+            updatedRow = this.mapDbRow(saved);
+          }
+        }
+
+        const existing = await this.readDiskMessages(clientId);
         const idx = existing.findIndex((m) => m.id === messageId);
-        if (idx === -1) return null;
-        existing[idx] = { ...existing[idx], ...patch };
-        await fs.writeFile(
-          this.getChatFilePath(clientId),
-          JSON.stringify(existing),
-          'utf-8',
-        );
-        this.updateCacheForClient(clientId, existing);
-        return existing[idx];
+        if (idx !== -1) {
+          const nextStatus =
+            patch.status && canAdvanceStatus(existing[idx].status, patch.status)
+              ? patch.status
+              : existing[idx].status;
+          existing[idx] = { ...existing[idx], ...patch, status: nextStatus };
+          await fs
+            .writeFile(this.getChatFilePath(clientId), JSON.stringify(existing), 'utf-8')
+            .catch(() => {});
+          this.updateCacheForClient(clientId, existing);
+          return updatedRow || existing[idx];
+        }
+        return updatedRow;
       } catch {
         return null;
       }
@@ -258,10 +438,28 @@ export class ChatStorageService implements OnModuleInit {
     newStatus: string,
   ): Promise<string | null> {
     try {
+      if (this.prisma) {
+        const dbMsg = await this.prisma.chatMessage.findFirst({
+          where: { wamid },
+          select: { id: true, clientId: true, status: true },
+        });
+        if (dbMsg) {
+          if (canAdvanceStatus(dbMsg.status, newStatus)) {
+            await this.prisma.chatMessage.update({
+              where: { id: dbMsg.id },
+              data: { status: newStatus },
+            });
+          }
+          // Best-effort sync to disk cache
+          this.wamidToClient.set(wamid, dbMsg.clientId);
+          return dbMsg.clientId;
+        }
+      }
+
       const cachedClientId = this.wamidToClient.get(wamid);
       const targetFiles = cachedClientId
         ? [`${cachedClientId}.json`]
-        : (await fs.readdir(this.baseDir)).filter((f) => f.endsWith('.json'));
+        : (await fs.readdir(this.baseDir).catch(() => [])).filter((f) => f.endsWith('.json'));
 
       for (const file of targetFiles) {
         const clientId = file.slice(0, -5);
@@ -273,12 +471,14 @@ export class ChatStorageService implements OnModuleInit {
           let updated = false;
           for (const msg of messages) {
             if (msg.wamid === wamid) {
-              msg.status = newStatus;
+              if (canAdvanceStatus(msg.status, newStatus)) {
+                msg.status = newStatus;
+              }
               updated = true;
             }
           }
           if (updated) {
-            await fs.writeFile(filePath, JSON.stringify(messages), 'utf-8');
+            await fs.writeFile(filePath, JSON.stringify(messages), 'utf-8').catch(() => {});
             this.updateCacheForClient(clientId, messages);
             return true;
           }

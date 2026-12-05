@@ -5,6 +5,7 @@ import { map } from 'rxjs/operators';
 export interface ChatRealtimeEvent {
   type: 'message:new' | 'message:status' | 'chat:updated' | 'consent:updated' | 'ping';
   clientId?: string;
+  clientMessageId?: string;
   wamid?: string;
   status?: string;
   communicationConsent?: string;

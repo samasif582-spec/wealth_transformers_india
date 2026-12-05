@@ -920,6 +920,7 @@ export class ClientsService implements OnModuleInit {
       mediaUrl?: string;
       mediaType?: 'image' | 'document';
       filename?: string;
+      clientMessageId?: string;
     },
     _actorId?: string,
     _actorRole?: UserRole,
@@ -973,7 +974,12 @@ export class ClientsService implements OnModuleInit {
       }),
     ]);
 
-    this.chatEvents?.emit({ type: 'message:new', clientId: client.id, message: item });
+    this.chatEvents?.emit({
+      type: 'message:new',
+      clientId: client.id,
+      clientMessageId: payload.clientMessageId,
+      message: item,
+    });
 
     // Non-blocking background dispatch to Meta / WA-Sim
     setImmediate(async () => {
@@ -990,24 +996,28 @@ export class ClientsService implements OnModuleInit {
             : await this.metaAdapter.sendTextMessage(client.whatsappNumber, trimmed);
 
         const finalStatus = result.success ? 'SENT' : 'FAILED';
-        await Promise.all([
-          this.chatStorage.updateMessageById(client.id, item.id, {
-            status: finalStatus,
-            wamid: result.wamid,
-            errorMessage: result.errorMessage,
-          }),
-          this.prisma.client.updateMany({
-            where: { id: client.id },
-            data: { lastMessageStatus: finalStatus },
-          }),
-        ]);
+        const updatedItem = await this.chatStorage.updateMessageById(client.id, item.id, {
+          status: finalStatus,
+          wamid: result.wamid,
+          errorMessage: result.errorMessage,
+        });
+        await this.prisma.client.updateMany({
+          where: { id: client.id },
+          data: { lastMessageStatus: updatedItem?.status || finalStatus },
+        });
 
         this.chatEvents?.emit({
           type: 'message:status',
           clientId: client.id,
+          clientMessageId: payload.clientMessageId,
           wamid: result.wamid,
-          status: finalStatus,
-          message: { id: item.id, status: finalStatus, wamid: result.wamid, errorMessage: result.errorMessage },
+          status: updatedItem?.status || finalStatus,
+          message: {
+            id: item.id,
+            status: updatedItem?.status || finalStatus,
+            wamid: result.wamid,
+            errorMessage: result.errorMessage,
+          },
         });
       } catch (err: any) {
         await this.chatStorage.updateMessageById(client.id, item.id, {
@@ -1017,6 +1027,7 @@ export class ClientsService implements OnModuleInit {
         this.chatEvents?.emit({
           type: 'message:status',
           clientId: client.id,
+          clientMessageId: payload.clientMessageId,
           status: 'FAILED',
           message: { id: item.id, status: 'FAILED', errorMessage: err.message },
         });

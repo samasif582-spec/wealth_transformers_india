@@ -1,6 +1,35 @@
 import { get, set } from 'idb-keyval';
 
+const STATUS_RANK: Record<string, number> = {
+  QUEUED: 0,
+  SENT: 1,
+  DELIVERED: 2,
+  READ: 3,
+  FAILED: 4,
+  UNDELIVERABLE: 5,
+  RECEIVED: 6,
+};
+
+export function pickHigherStatus(current?: string, incoming?: string): string {
+  if (!incoming) return current || 'QUEUED';
+  if (!current) return incoming;
+  const curRank = STATUS_RANK[current.toUpperCase()] ?? -1;
+  const nextRank = STATUS_RANK[incoming.toUpperCase()] ?? -1;
+  return nextRank >= curRank ? incoming : current;
+}
+
+export function getCachedValueSync<T>(key: string): T | undefined {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function getCachedValue<T>(key: string): Promise<T | undefined> {
+  const syncVal = getCachedValueSync<T>(key);
+  if (syncVal !== undefined) return syncVal;
   try {
     return await get<T>(key);
   } catch {
@@ -9,6 +38,35 @@ export async function getCachedValue<T>(key: string): Promise<T | undefined> {
 }
 
 export async function setCachedValue<T>(key: string, value: T): Promise<void> {
+  try {
+    let lsValue: any = value;
+    if (key.startsWith('wt:msgs:') && value && typeof value === 'object' && Array.isArray((value as any).messages)) {
+      const payload = value as any;
+      lsValue = {
+        ...payload,
+        messages: payload.messages.slice(-100),
+      };
+    }
+    const serialized = JSON.stringify(lsValue);
+    try {
+      window.localStorage.setItem(key, serialized);
+    } catch {
+      // Evict older per-client message caches from localStorage on quota pressure
+      for (let i = window.localStorage.length - 1; i >= 0; i--) {
+        const k = window.localStorage.key(i);
+        if (k && k.startsWith('wt:msgs:') && k !== key) {
+          window.localStorage.removeItem(k);
+        }
+      }
+      try {
+        window.localStorage.setItem(key, serialized);
+      } catch {
+        // ignore if still over quota
+      }
+    }
+  } catch {
+    // ignore localStorage errors
+  }
   try {
     await set(key, value);
   } catch {

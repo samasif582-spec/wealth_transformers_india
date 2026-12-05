@@ -21,4 +21,9 @@ export class SendCustomMessageDto {
   @IsOptional()
   @IsString()
   templateId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  clientMessageId?: string;
 }

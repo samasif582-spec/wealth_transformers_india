@@ -218,6 +218,7 @@ model Client {
   messageLogs        MessageLog[]
   campaignRecipients CampaignRecipient[]
   tags               ClientTag[]
+  chatMessages       ChatMessage[]
 
   /// Full-text search tsvector — maintained by DB trigger
   searchVector Unsupported("tsvector")? @map("search_vector")
@@ -583,4 +584,31 @@ model NotificationChannel {
   createdAt   DateTime                @default(now()) @map("created_at") @db.Timestamptz
 
   @@map("notification_channels")
+}
+
+model ChatMessage {
+  id           String    @id @default(uuid()) @db.Uuid
+  clientId     String    @map("client_id") @db.Uuid
+  type         String    @default("custom") @db.VarChar(16)
+  direction    String    @db.VarChar(16)
+  body         String    @db.Text
+  mediaUrl     String?   @map("media_url") @db.Text
+  mediaType    String?   @map("media_type") @db.VarChar(16)
+  filename     String?   @db.VarChar(255)
+  status       String    @default("QUEUED") @db.VarChar(24)
+  wamid        String?   @db.VarChar(255)
+  errorMessage String?   @map("error_message") @db.Text
+  campaignType String?   @map("campaign_type") @db.VarChar(32)
+  campaignName String?   @map("campaign_name") @db.VarChar(255)
+  footerText   String?   @map("footer_text") @db.Text
+  buttons      Json?
+  readAt       DateTime? @map("read_at") @db.Timestamptz
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId, createdAt])
+  @@index([wamid])
+  @@map("chat_messages")
 }
