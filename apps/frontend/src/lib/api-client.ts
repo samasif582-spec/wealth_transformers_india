@@ -11,6 +11,7 @@ const API_BASE_URL = getApiBaseUrl();
 
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
+  timeout: 15000,
   withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
@@ -57,12 +58,9 @@ apiClient.interceptors.response.use(
     if (error.response?.status === 401 && !originalRequest._retry) {
       const currentRefreshToken = useAuthStore.getState().refreshToken;
 
-      // If no refresh token is stored or path is login/refresh itself, clear and redirect
+      // If no refresh token is stored or path is login/refresh itself, clear session
       if (!currentRefreshToken || originalRequest.url?.includes('/auth/login') || originalRequest.url?.includes('/auth/refresh')) {
         useAuthStore.getState().clearSession();
-        if (typeof window !== 'undefined' && !window.location.pathname.includes('/login')) {
-          window.location.href = '/login';
-        }
         return Promise.reject(error);
       }
 
@@ -86,7 +84,7 @@ apiClient.interceptors.response.use(
         const { data } = await axios.post<{ accessToken: string; refreshToken?: string }>(
           `${API_BASE_URL}/auth/refresh`,
           { refreshToken: currentRefreshToken },
-          { withCredentials: true },
+          { withCredentials: true, timeout: 15000 },
         );
 
         useAuthStore.getState().setTokens(data.accessToken, data.refreshToken);
@@ -96,11 +94,11 @@ apiClient.interceptors.response.use(
           originalRequest.headers.Authorization = `Bearer ${data.accessToken}`;
         }
         return apiClient(originalRequest);
-      } catch (refreshError) {
+      } catch (refreshError: any) {
         processQueue(refreshError as AxiosError, null);
-        useAuthStore.getState().clearSession();
-        if (typeof window !== 'undefined' && !window.location.pathname.includes('/login')) {
-          window.location.href = '/login';
+        const status = refreshError?.response?.status;
+        if (status === 401 || status === 403) {
+          useAuthStore.getState().clearSession();
         }
         return Promise.reject(refreshError);
       } finally {

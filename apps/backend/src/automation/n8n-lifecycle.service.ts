@@ -64,7 +64,9 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit() {
     this.schedulerTimer = setInterval(() => {
-      void this.checkDailySchedule();
+      this.checkDailySchedule().catch((err: any) => {
+        this.logger.error(`Daily birthday scheduler tick error: ${err?.message || err}`);
+      });
     }, 60_000);
   }
 
@@ -122,7 +124,11 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
     if (this.lastRunDateIst === todayIst) return;
     if (nowTimeIst >= this.scheduleTimeIst) {
       this.lastRunDateIst = todayIst;
-      await this.runDailyBirthdayCycle(false);
+      try {
+        await this.runDailyBirthdayCycle(false, false);
+      } catch (err: any) {
+        this.logger.error(`Scheduled birthday cycle failed: ${err?.message || err}`);
+      }
     }
   }
 
@@ -291,7 +297,9 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
     const mmdd = getISTDateMMDD();
     const year = getISTYear();
     const isLeapYear = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-    const matchDates = mmdd === '02-28' && !isLeapYear ? ['02-28', '02-29'] : [mmdd];
+    const [monthStr, dayStr] = mmdd.split('-');
+    const month = parseInt(monthStr, 10);
+    const days = mmdd === '02-28' && !isLeapYear ? [28, 29] : [parseInt(dayStr, 10)];
 
     const matchedClients = await this.prisma.$queryRaw<
       Array<{
@@ -306,7 +314,8 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
       SELECT id, full_name, whatsapp_number, category_tier, communication_consent, date_of_birth
       FROM clients
       WHERE date_of_birth IS NOT NULL
-        AND TO_CHAR(date_of_birth, 'MM-DD') = ANY(${matchDates})
+        AND EXTRACT(MONTH FROM date_of_birth)::int = ${month}
+        AND EXTRACT(DAY FROM date_of_birth)::int = ANY(${days})
         AND deleted_at IS NULL
         AND account_status = 'ACTIVE'
       ORDER BY full_name ASC
@@ -443,16 +452,25 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
     const baseRate = template.category === 'MARKETING' ? 0.7854 : 0.1258;
     const todayIst = this.getISTDateYYYYMMDD();
 
+    const systemUser = await this.prisma.user.findFirst({
+      where: { deletedAt: null },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    });
+    if (!systemUser) {
+      throw new BadRequestException('No active operator user found to attribute birthday campaign.');
+    }
+
     const campaign = await this.prisma.campaign.create({
       data: {
-        name: `Birthday Wishes (${todayIst})`,
+        name: `Birthday Wishes (${todayIst}) #${crypto.randomUUID().slice(0, 6)}`,
         campaignType: CampaignType.BIRTHDAY,
         status: CampaignStatus.EXECUTING,
         templateId: template.id,
         resolvedRecipientCount: targets.length,
         dispatchedAt: new Date(),
         estimatedCostInr: (targets.length * baseRate * 1.18).toFixed(4),
-        createdByUserId: '00000000-0000-0000-0000-000000000000',
+        createdByUserId: systemUser.id,
       },
     });
 
@@ -460,18 +478,19 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
     let failed = 0;
 
     for (const c of targets) {
-      // Re-verify fresh DB consent and Redis suppression immediately before dispatch
-      const freshClient = await this.prisma.client.findFirst({
-        where: { id: c.id, deletedAt: null },
-        select: { communicationConsent: true },
-      });
-      const isSuppressed = this.redis
-        ? await this.redis.get(`consent:suppressed:${c.id}`).catch(() => null)
-        : null;
-      if (!freshClient || freshClient.communicationConsent !== ConsentStatus.OPTED_IN || isSuppressed) {
-        this.logger.warn(`Skipping birthday wish for client ${c.id}: consent is not OPTED_IN or suppressed`);
-        continue;
-      }
+      try {
+        // Re-verify fresh DB consent and Redis suppression immediately before dispatch
+        const freshClient = await this.prisma.client.findFirst({
+          where: { id: c.id, deletedAt: null },
+          select: { communicationConsent: true },
+        });
+        const isSuppressed = this.redis
+          ? await this.redis.get(`consent:suppressed:${c.id}`).catch(() => null)
+          : null;
+        if (!freshClient || freshClient.communicationConsent !== ConsentStatus.OPTED_IN || isSuppressed) {
+          this.logger.warn(`Skipping birthday wish for client ${c.id}: consent is not OPTED_IN or suppressed`);
+          continue;
+        }
 
       const components: TemplateComponent[] = [
         {
@@ -534,26 +553,46 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
           ver?.headerType === 'IMAGE' && mediaUrl && ver?.id
             ? `/api/v1/templates/${template.id}/header-image?v=${ver.id}`
             : undefined;
-        await this.chatStorage.appendMessage(c.id, {
-          id: crypto.randomUUID(),
-          type: 'campaign',
-          direction: 'outbound',
-          body: `${headline}${renderedBody}`,
-          mediaUrl: cacheableImg,
-          mediaType: cacheableImg ? 'image' : undefined,
-          status: sendRes.success ? 'SENT' : 'FAILED',
-          wamid: sendRes.wamid,
-          errorMessage: sendRes.errorMessage,
-          campaignType: CampaignType.BIRTHDAY,
-          campaignName: campaign.name,
-          footerText: ver?.footerText || undefined,
-          buttons: Array.isArray(ver?.buttons) ? (ver.buttons as any) : undefined,
-          timestamp: new Date().toISOString(),
-        });
+        const msgStatus = sendRes.success ? 'SENT' : 'FAILED';
+        const msgBody = `${headline}${renderedBody}`;
+        const now = new Date();
+        await Promise.all([
+          this.chatStorage.appendMessage(c.id, {
+            id: crypto.randomUUID(),
+            type: 'campaign',
+            direction: 'outbound',
+            body: msgBody,
+            mediaUrl: cacheableImg,
+            mediaType: cacheableImg ? 'image' : undefined,
+            status: msgStatus,
+            wamid: sendRes.wamid,
+            errorMessage: sendRes.errorMessage,
+            campaignType: CampaignType.BIRTHDAY,
+            campaignName: campaign.name,
+            footerText: ver?.footerText || undefined,
+            buttons: Array.isArray(ver?.buttons) ? (ver.buttons as any) : undefined,
+            timestamp: now.toISOString(),
+          }),
+          this.prisma.client
+            .updateMany({
+              where: { id: c.id },
+              data: {
+                lastMessageAt: now,
+                lastMessagePreview: msgBody.slice(0, 240),
+                lastMessageDirection: 'outbound',
+                lastMessageStatus: msgStatus,
+              },
+            })
+            .catch(() => {}),
+        ]);
       }
 
       if (sendRes.success) dispatched++;
       else failed++;
+      } catch (clientErr: any) {
+        failed++;
+        this.logger.warn(`Birthday dispatch error for client ${c.id}: ${clientErr?.message || clientErr}`);
+      }
     }
 
     await this.prisma.campaign.update({
@@ -574,7 +613,7 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async runDailyBirthdayCycle(force = false) {
+  async runDailyBirthdayCycle(force = false, rethrow = true) {
     if (this.isCycleRunning) {
       return { status: 'BUSY', message: 'Birthday cycle is already running' };
     }
@@ -604,12 +643,17 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
     } catch (err: any) {
       this.lastRunSummary = `Error: ${err.message}`;
       this.addLog('CYCLE', 'ERROR', err.message);
-      throw err;
-    } finally {
-      if (this.autoSleepAfterRun) {
-        await this.sleepN8n();
+      if (rethrow) {
+        throw err;
       }
+      return { status: 'ERROR', message: err.message };
+    } finally {
       this.isCycleRunning = false;
+      if (this.autoSleepAfterRun) {
+        await this.sleepN8n().catch((e: any) =>
+          this.logger.warn(`Auto-sleep n8n error: ${e?.message || e}`),
+        );
+      }
     }
   }
 }

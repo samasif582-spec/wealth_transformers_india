@@ -536,36 +536,67 @@ export class ChatStorageService implements OnModuleInit {
     let hostDiskFreeBytes = 0;
 
     try {
-      await this.ensureDirs();
-      const chatFiles = await fs.readdir(this.baseDir);
-      const startMs = startDate.getTime();
-      const endMs = endDate.getTime();
+      if (this.prisma) {
+        const [outboundCount, inboundCount, distinctThreads, relationSizeRes] = await Promise.all([
+          this.prisma.chatMessage.count({
+            where: {
+              type: 'custom',
+              direction: 'outbound',
+              createdAt: { gte: startDate, lte: endDate },
+            },
+          }),
+          this.prisma.chatMessage.count({
+            where: {
+              type: 'custom',
+              direction: 'inbound',
+              createdAt: { gte: startDate, lte: endDate },
+            },
+          }),
+          this.prisma.chatMessage.findMany({
+            distinct: ['clientId'],
+            select: { clientId: true },
+          }),
+          this.prisma.$queryRaw<Array<{ size: bigint }>>`SELECT pg_total_relation_size('chat_messages') AS size`.catch(
+            () => [{ size: BigInt(0) }],
+          ),
+        ]);
+        customOutboundCount = outboundCount;
+        customInboundCount = inboundCount;
+        chatFilesCount = distinctThreads.length;
+        chatJsonBytes = Number(relationSizeRes?.[0]?.size ?? 0);
+      } else {
+        await this.ensureDirs();
+        const chatFiles = await fs.readdir(this.baseDir);
+        const startMs = startDate.getTime();
+        const endMs = endDate.getTime();
 
-      for (const file of chatFiles) {
-        if (!file.endsWith('.json')) continue;
-        const fullPath = path.join(this.baseDir, file);
-        const stat = await fs.stat(fullPath).catch(() => null);
-        if (!stat || !stat.isFile()) continue;
-        chatFilesCount++;
-        chatJsonBytes += stat.size;
+        for (const file of chatFiles) {
+          if (!file.endsWith('.json')) continue;
+          const fullPath = path.join(this.baseDir, file);
+          const stat = await fs.stat(fullPath).catch(() => null);
+          if (!stat || !stat.isFile()) continue;
+          chatFilesCount++;
+          chatJsonBytes += stat.size;
 
-        try {
-          const raw = await fs.readFile(fullPath, 'utf-8');
-          const msgs: StoredChatMessage[] = JSON.parse(raw);
-          if (Array.isArray(msgs)) {
-            for (const m of msgs) {
-              const ts = new Date(m.timestamp).getTime();
-              if (ts >= startMs && ts <= endMs) {
-                if (m.direction === 'inbound') customInboundCount++;
-                else customOutboundCount++;
+          try {
+            const raw = await fs.readFile(fullPath, 'utf-8');
+            const msgs: StoredChatMessage[] = JSON.parse(raw);
+            if (Array.isArray(msgs)) {
+              for (const m of msgs) {
+                const ts = new Date(m.timestamp).getTime();
+                if (ts >= startMs && ts <= endMs) {
+                  if (m.direction === 'inbound') customInboundCount++;
+                  else customOutboundCount++;
+                }
               }
             }
+          } catch {
+            // Ignore malformed JSON file
           }
-        } catch {
-          // Ignore malformed JSON file
         }
       }
 
+      await this.ensureDirs();
       const mediaFiles = await fs.readdir(this.mediaDir).catch(() => []);
       for (const file of mediaFiles) {
         const fullPath = path.join(this.mediaDir, file);
@@ -573,14 +604,6 @@ export class ChatStorageService implements OnModuleInit {
         if (!stat || !stat.isFile()) continue;
         mediaFilesCount++;
         mediaBytes += stat.size;
-      }
-
-      if (typeof fs.statfs === 'function') {
-        const diskStat = await fs.statfs(this.baseDir).catch(() => null);
-        if (diskStat) {
-          hostDiskTotalBytes = diskStat.blocks * diskStat.bsize;
-          hostDiskFreeBytes = diskStat.bavail * diskStat.bsize;
-        }
       }
     } catch (err: any) {
       this.logger.warn(`Failed to collect storage stats: ${err.message}`);

@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   CheckCircle,
   XCircle,
@@ -15,8 +16,10 @@ import { StatsCard } from '../../components/ui/StatsCard';
 import { DataTable, Column } from '../../components/ui/DataTable';
 import { Badge } from '../../components/ui/Badge';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { RetryBanner } from '../../components/ui/RetryBanner';
 import { toast } from '../../components/ui/useToast';
 import { apiClient } from '../../lib/api-client';
+import { getCachedValueSync, setCachedValue } from '../messages/chat-cache';
 
 interface PendingCampaign {
   id: string;
@@ -38,57 +41,60 @@ interface PendingTemplate {
   createdAt: string;
 }
 
+interface AdminDashboardCache {
+  pendingCampaigns: PendingCampaign[];
+  pendingTemplates: PendingTemplate[];
+  clientStats: { total: number; optedIn: number; optedOut: number };
+  isQueuePaused: boolean;
+}
+
 export const AdminDashboard: React.FC = () => {
-  const [pendingCampaigns, setPendingCampaigns] = useState<PendingCampaign[]>([]);
-  const [pendingTemplates, setPendingTemplates] = useState<PendingTemplate[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [clientStats, setClientStats] = useState({ total: 0, optedIn: 0, optedOut: 0 });
   const [selectedCampaign, setSelectedCampaign] = useState<{ id: string; action: 'approve' | 'reject' } | null>(null);
   const [selectedTemplate, setSelectedTemplate] = useState<{ id: string; name: string; action: 'approve' | 'reject' } | null>(null);
-  const [isQueuePaused, setIsQueuePaused] = useState(false);
+  const [queuePausedOverride, setQueuePausedOverride] = useState<boolean | null>(null);
 
-  const fetchAdminData = async () => {
-    try {
-      setLoading(true);
-      const [campaignsRes, templatesRes, statsRes, queueRes] = await Promise.allSettled([
+  const {
+    data: dashboardData,
+    isLoading: loading,
+    isFetching,
+    isError,
+    refetch: fetchAdminData,
+  } = useQuery<AdminDashboardCache>({
+    queryKey: ['dashboard', 'admin'],
+    staleTime: 30_000,
+    gcTime: 10 * 60_000,
+    initialData: () => getCachedValueSync<AdminDashboardCache>('wt:dashboard:admin'),
+    queryFn: async () => {
+      const [campaignsRes, templatesRes, statsRes, queueRes] = await Promise.all([
         apiClient.get('/campaigns?status=PENDING_APPROVAL'),
         apiClient.get('/templates?status=PENDING_APPROVAL'),
         apiClient.get('/clients/stats'),
         apiClient.get('/campaigns/queue/status'),
       ]);
-
-      if (queueRes.status === 'fulfilled') {
-        setIsQueuePaused(Boolean(queueRes.value.data?.paused));
-      }
-
-      if (campaignsRes.status === 'fulfilled') {
-        const cData = campaignsRes.value.data;
-        setPendingCampaigns(Array.isArray(cData) ? cData : cData.data || []);
-      }
-
-      if (templatesRes.status === 'fulfilled') {
-        const tData = templatesRes.value.data;
-        setPendingTemplates(Array.isArray(tData) ? tData : tData.data || []);
-      }
-
-      if (statsRes.status === 'fulfilled') {
-        const s = statsRes.value.data;
-        setClientStats({
+      const cData = campaignsRes.data;
+      const tData = templatesRes.data;
+      const s = statsRes.data || {};
+      const payload: AdminDashboardCache = {
+        pendingCampaigns: Array.isArray(cData) ? cData : cData?.data || [],
+        pendingTemplates: Array.isArray(tData) ? tData : tData?.data || [],
+        clientStats: {
           total: s.total || 0,
           optedIn: s.opted_in || s.optedIn || 0,
           optedOut: s.opted_out || s.optedOut || 0,
-        });
-      }
-    } catch (err: any) {
-      toast.error('Data Fetch Error', err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
+        },
+        isQueuePaused: Boolean(queueRes.data?.paused),
+      };
+      setQueuePausedOverride(null);
+      void setCachedValue('wt:dashboard:admin', payload);
+      return payload;
+    },
+  });
 
-  useEffect(() => {
-    fetchAdminData();
-  }, []);
+  const pendingCampaigns = dashboardData?.pendingCampaigns ?? [];
+  const pendingTemplates = dashboardData?.pendingTemplates ?? [];
+  const clientStats = dashboardData?.clientStats ?? { total: 0, optedIn: 0, optedOut: 0 };
+  const isQueuePaused = queuePausedOverride ?? (dashboardData?.isQueuePaused ?? false);
+  const setIsQueuePaused = (v: boolean) => setQueuePausedOverride(v);
 
   const handleConfirmAction = async () => {
     if (!selectedCampaign) return;
@@ -246,6 +252,18 @@ export const AdminDashboard: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {isError && (
+        <RetryBanner
+          message={
+            dashboardData
+              ? 'Could not refresh operations data — showing cached metrics.'
+              : 'Could not load operations data — backend may be restarting.'
+          }
+          onRetry={() => void fetchAdminData()}
+          isRetrying={isFetching}
+        />
+      )}
 
       {/* KPI Stats (Real Data) */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">

@@ -103,7 +103,9 @@ export class AutomationService {
     const targetDate = getISTDateMMDD();
     const year = getISTYear();
     const isLeapYear = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-    const matchDates = targetDate === '02-28' && !isLeapYear ? ['02-28', '02-29'] : [targetDate];
+    const [monthStr, dayStr] = targetDate.split('-');
+    const month = parseInt(monthStr, 10);
+    const days = targetDate === '02-28' && !isLeapYear ? [28, 29] : [parseInt(dayStr, 10)];
 
     const clients = await this.prisma.$queryRaw<
       Array<{ id: string; full_name: string; whatsapp_number: string }>
@@ -111,7 +113,8 @@ export class AutomationService {
       SELECT id, full_name, whatsapp_number
       FROM clients
       WHERE date_of_birth IS NOT NULL
-        AND TO_CHAR(date_of_birth, 'MM-DD') = ANY(${matchDates})
+        AND EXTRACT(MONTH FROM date_of_birth)::int = ${month}
+        AND EXTRACT(DAY FROM date_of_birth)::int = ANY(${days})
         AND communication_consent = 'OPTED_IN'
         AND deleted_at IS NULL
         AND account_status = 'ACTIVE'

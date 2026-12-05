@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   Users,
   Database,
@@ -17,8 +18,10 @@ import { DataTable, Column } from '../../components/ui/DataTable';
 import { Badge } from '../../components/ui/Badge';
 import { Modal } from '../../components/ui/Modal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { RetryBanner } from '../../components/ui/RetryBanner';
 import { toast } from '../../components/ui/useToast';
 import { apiClient } from '../../lib/api-client';
+import { getCachedValueSync, setCachedValue } from '../messages/chat-cache';
 
 interface UserRecord {
   id: string;
@@ -29,52 +32,57 @@ interface UserRecord {
   lastLoginAt?: string | null;
 }
 
+interface SuperAdminCache {
+  users: UserRecord[];
+  clientStats: { total: number; optedIn: number; optedOut: number };
+  healthStatus: any;
+}
+
 export const SuperAdminDashboard: React.FC = () => {
-  const [users, setUsers] = useState<UserRecord[]>([]);
-  const [loadingUsers, setLoadingUsers] = useState(true);
-  const [clientStats, setClientStats] = useState({ total: 0, optedIn: 0, optedOut: 0 });
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
   const [isHealthRefreshing, setIsHealthRefreshing] = useState(false);
-  const [healthStatus, setHealthStatus] = useState<any>(null);
+  const [healthOverride, setHealthOverride] = useState<any>(null);
   const [newUser, setNewUser] = useState({ fullName: '', email: '', role: 'Admin' });
   const [unlockUserId, setUnlockUserId] = useState<string | null>(null);
 
-  const fetchDashboardData = async () => {
-    try {
-      setLoadingUsers(true);
-      const [usersRes, statsRes, healthRes] = await Promise.allSettled([
+  const {
+    data: dashboardData,
+    isLoading: loadingUsers,
+    isFetching,
+    isError,
+    refetch: fetchDashboardData,
+  } = useQuery<SuperAdminCache>({
+    queryKey: ['dashboard', 'superadmin'],
+    staleTime: 30_000,
+    gcTime: 10 * 60_000,
+    initialData: () => getCachedValueSync<SuperAdminCache>('wt:dashboard:super'),
+    queryFn: async () => {
+      const [usersRes, statsRes, healthRes] = await Promise.all([
         apiClient.get('/users'),
         apiClient.get('/clients/stats'),
         apiClient.get('/health'),
       ]);
-
-      if (usersRes.status === 'fulfilled') {
-        const uData = usersRes.value.data;
-        setUsers(Array.isArray(uData) ? uData : uData.data || []);
-      }
-
-      if (statsRes.status === 'fulfilled') {
-        const s = statsRes.value.data;
-        setClientStats({
+      const uData = usersRes.data;
+      const s = statsRes.data || {};
+      const payload: SuperAdminCache = {
+        users: Array.isArray(uData) ? uData : uData?.data || [],
+        clientStats: {
           total: s.total || 0,
           optedIn: s.opted_in || s.optedIn || 0,
           optedOut: s.opted_out || s.optedOut || 0,
-        });
-      }
+        },
+        healthStatus: healthRes.data,
+      };
+      setHealthOverride(null);
+      void setCachedValue('wt:dashboard:super', payload);
+      return payload;
+    },
+  });
 
-      if (healthRes.status === 'fulfilled') {
-        setHealthStatus(healthRes.value.data);
-      }
-    } catch (err: any) {
-      toast.error('Data Sync Error', err.message);
-    } finally {
-      setLoadingUsers(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchDashboardData();
-  }, []);
+  const users = dashboardData?.users ?? [];
+  const clientStats = dashboardData?.clientStats ?? { total: 0, optedIn: 0, optedOut: 0 };
+  const healthStatus = healthOverride ?? dashboardData?.healthStatus ?? null;
+  const setHealthStatus = (v: any) => setHealthOverride(v);
 
   const handleRefreshHealth = async () => {
     setIsHealthRefreshing(true);
@@ -211,6 +219,18 @@ export const SuperAdminDashboard: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {isError && (
+        <RetryBanner
+          message={
+            dashboardData
+              ? 'Could not refresh cluster metrics — showing cached data.'
+              : 'Could not load cluster metrics — backend may be restarting.'
+          }
+          onRetry={() => void fetchDashboardData()}
+          isRetrying={isFetching}
+        />
+      )}
 
       {/* Infrastructure Node Health Cards (Real Database Probes - Activity Monitor) */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">

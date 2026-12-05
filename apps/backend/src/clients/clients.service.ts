@@ -127,9 +127,23 @@ export class ClientsService implements OnModuleInit {
         }
         this.logger.log(`✅ Seeded ${baseline.length} baseline verified clients.`);
       }
-      await this.backfillClientChatSummaries();
+      void this.ensurePerformanceIndexes();
+      void this.backfillClientChatSummaries();
     } catch (err: any) {
       this.logger.warn(`Could not seed/backfill clients: ${err.message}`);
+    }
+  }
+
+  private async ensurePerformanceIndexes(): Promise<void> {
+    try {
+      await this.prisma.$executeRawUnsafe(
+        `CREATE INDEX IF NOT EXISTS clients_chats_sort_idx ON clients (last_message_at DESC NULLS LAST, full_name ASC) WHERE deleted_at IS NULL`,
+      );
+      await this.prisma.$executeRawUnsafe(
+        `CREATE INDEX IF NOT EXISTS clients_dob_month_day_idx ON clients ((EXTRACT(MONTH FROM date_of_birth)::int), (EXTRACT(DAY FROM date_of_birth)::int)) WHERE deleted_at IS NULL AND account_status = 'ACTIVE' AND date_of_birth IS NOT NULL`,
+      );
+    } catch (err: any) {
+      this.logger.warn(`Could not ensure performance indexes: ${err.message}`);
     }
   }
 
@@ -1127,7 +1141,21 @@ export class ClientsService implements OnModuleInit {
       timestamp: new Date().toISOString(),
     };
 
-    await this.chatStorage.appendMessage(client.id, item);
+    const now = new Date();
+    await Promise.all([
+      this.chatStorage.appendMessage(client.id, item),
+      this.prisma.client
+        .update({
+          where: { id: client.id },
+          data: {
+            lastMessageAt: now,
+            lastMessagePreview: item.body.slice(0, 240),
+            lastMessageDirection: 'outbound',
+            lastMessageStatus: status,
+          },
+        })
+        .catch(() => {}),
+    ]);
     this.chatEvents?.emit({ type: 'message:new', clientId: client.id, message: item });
 
     return {

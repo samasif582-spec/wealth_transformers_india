@@ -15,6 +15,8 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       this.client = new Redis(redisUrl, {
         lazyConnect: true,
         maxRetriesPerRequest: 3,
+        commandTimeout: 2000,
+        connectTimeout: 3000,
       });
     } else {
       this.client = new Redis({
@@ -23,6 +25,8 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
         password: redisPassword,
         lazyConnect: true,
         maxRetriesPerRequest: 3,
+        commandTimeout: 2000,
+        connectTimeout: 3000,
       });
     }
 

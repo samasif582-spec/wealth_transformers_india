@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   Cake,
   Power,
@@ -17,8 +18,10 @@ import { apiClient } from '../../lib/api-client';
 import { StatsCard } from '../../components/ui/StatsCard';
 import { DataTable, Column } from '../../components/ui/DataTable';
 import { Badge } from '../../components/ui/Badge';
+import { RetryBanner } from '../../components/ui/RetryBanner';
 import { toast } from '../../components/ui/useToast';
 import { ErrorBoundary } from '../../components/ui/ErrorBoundary';
+import { getCachedValueSync, setCachedValue } from '../messages/chat-cache';
 
 interface BirthdayClient {
   id: string;
@@ -63,16 +66,7 @@ interface N8nStatus {
 }
 
 export const BirthdayWishesPage: React.FC = () => {
-  const [loading, setLoading] = useState(true);
-  const [clients, setClients] = useState<BirthdayClient[]>([]);
-  const [templates, setTemplates] = useState<BirthdayTemplate[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
-  const [todayIst, setTodayIst] = useState('');
-  const [todayMmDd, setTodayMmDd] = useState('');
-  const [optedInToday, setOptedInToday] = useState(0);
-  const [sentTodayCount, setSentTodayCount] = useState(0);
-  const [n8n, setN8n] = useState<N8nStatus | null>(null);
-
   const [runningCycle, setRunningCycle] = useState(false);
   const [togglingPower, setTogglingPower] = useState(false);
   const [sendingClientId, setSendingClientId] = useState<string | null>(null);
@@ -82,36 +76,43 @@ export const BirthdayWishesPage: React.FC = () => {
   const [scheduleEnabled, setScheduleEnabled] = useState(true);
   const [savingSchedule, setSavingSchedule] = useState(false);
 
-  const fetchBirthdays = async () => {
-    try {
-      setLoading(true);
+  const {
+    data: birthdayData,
+    isLoading: loading,
+    isFetching,
+    isError,
+    refetch: fetchBirthdays,
+  } = useQuery<any>({
+    queryKey: ['birthdays', 'today'],
+    staleTime: 60_000,
+    gcTime: 10 * 60_000,
+    initialData: () => getCachedValueSync<any>('wt:birthdays:today'),
+    queryFn: async () => {
       const res = await apiClient.get('/automation/birthdays/today');
-      const d = res.data;
-      setClients(d.clients || []);
-      setTemplates(d.templates || []);
-      if (!selectedTemplateId && d.templates?.length > 0) {
-        setSelectedTemplateId(d.templates[0].id);
-      }
-      setTodayIst(d.todayIst || '');
-      setTodayMmDd(d.todayMmDd || '');
-      setOptedInToday(d.optedInToday || 0);
-      setSentTodayCount(d.sentTodayCount || 0);
-      setN8n(d.n8n || null);
-      if (d.n8n) {
-        setScheduleTime(d.n8n.scheduleTimeIst || '09:00');
-        setAutoSleep(Boolean(d.n8n.autoSleepAfterRun));
-        setScheduleEnabled(Boolean(d.n8n.enabled));
-      }
-    } catch (err: any) {
-      toast.error('Failed to parse birthdays', err.response?.data?.message || err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
+      void setCachedValue('wt:birthdays:today', res.data);
+      return res.data;
+    },
+  });
+
+  const clients: BirthdayClient[] = birthdayData?.clients || [];
+  const templates: BirthdayTemplate[] = birthdayData?.templates || [];
+  const todayIst: string = birthdayData?.todayIst || '';
+  const todayMmDd: string = birthdayData?.todayMmDd || '';
+  const optedInToday: number = birthdayData?.optedInToday || 0;
+  const sentTodayCount: number = birthdayData?.sentTodayCount || 0;
+  const n8n: N8nStatus | null = birthdayData?.n8n || null;
 
   useEffect(() => {
-    fetchBirthdays();
-  }, []);
+    if (!birthdayData) return;
+    if (!selectedTemplateId && birthdayData.templates?.length > 0) {
+      setSelectedTemplateId(birthdayData.templates[0].id);
+    }
+    if (birthdayData.n8n) {
+      setScheduleTime(birthdayData.n8n.scheduleTimeIst || '09:00');
+      setAutoSleep(Boolean(birthdayData.n8n.autoSleepAfterRun));
+      setScheduleEnabled(Boolean(birthdayData.n8n.enabled));
+    }
+  }, [birthdayData, selectedTemplateId]);
 
   const handleRunCycle = async () => {
     try {
@@ -292,11 +293,11 @@ export const BirthdayWishesPage: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
-              onClick={fetchBirthdays}
-              disabled={loading}
+              onClick={() => void fetchBirthdays()}
+              disabled={isFetching}
               className="apple-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />
               Refresh
             </button>
             <button
@@ -319,6 +320,18 @@ export const BirthdayWishesPage: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {isError && (
+          <RetryBanner
+            message={
+              birthdayData
+                ? 'Could not refresh birthday wishes — showing cached data.'
+                : 'Could not load birthday wishes — backend may be restarting.'
+            }
+            onRetry={() => void fetchBirthdays()}
+            isRetrying={isFetching}
+          />
+        )}
 
         {/* KPI Cards */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-5">

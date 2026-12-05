@@ -113,4 +113,8 @@ async function bootstrap(): Promise<void> {
   console.warn(`📋 Environment: ${nodeEnv}`);
 }
 
+process.on('unhandledRejection', (reason: unknown) => {
+  console.error('Unhandled Promise Rejection (prevented crash):', reason);
+});
+
 void bootstrap();

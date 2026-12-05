@@ -495,12 +495,12 @@ export const BillingPage: React.FC = () => {
                   Platform & Hosting Storage Utilization
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Real disk usage across 1-on-1 chat JSON logs, media uploads, PostgreSQL, and host volume.
+                  Live usage across PostgreSQL database (clients, chat_messages, logs) and media uploads.
                 </p>
               </div>
             </div>
             <span className="text-xs font-mono font-bold text-slate-800 dark:text-slate-200">
-              {formatBytes(usage.storage.totalChatDiskBytes + usage.storage.postgresDbBytes)} / {formatBytes(usage.storage.storageQuotaBytes)} ({usage.storage.usagePercentage}%)
+              {formatBytes(usage.storage.mediaBytes + usage.storage.postgresDbBytes)} / {formatBytes(usage.storage.storageQuotaBytes)} ({usage.storage.usagePercentage}%)
             </span>
           </div>
 
@@ -515,7 +515,7 @@ export const BillingPage: React.FC = () => {
             <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-black/5 dark:border-white/5">
               <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 mb-1">
                 <MessageSquare className="w-3.5 h-3.5 text-emerald-500" />
-                Chat History Disk
+                Chat History (DB)
               </div>
               <div className="text-base font-bold text-slate-900 dark:text-white">
                 {formatBytes(usage.storage.chatJsonBytes)}
@@ -535,25 +535,23 @@ export const BillingPage: React.FC = () => {
             <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-black/5 dark:border-white/5">
               <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 mb-1">
                 <Database className="w-3.5 h-3.5 text-blue-500" />
-                PostgreSQL DB
+                PostgreSQL DB (Total)
               </div>
               <div className="text-base font-bold text-slate-900 dark:text-white">
                 {formatBytes(usage.storage.postgresDbBytes)}
               </div>
-              <div className="text-[11px] text-slate-400">Clients, templates & logs</div>
+              <div className="text-[11px] text-slate-400">Clients, chats, templates & logs</div>
             </div>
             <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-black/5 dark:border-white/5">
               <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 mb-1">
                 <HardDrive className="w-3.5 h-3.5 text-amber-500" />
-                Host Volume Free
+                DB Quota Remaining
               </div>
               <div className="text-base font-bold text-slate-900 dark:text-white">
-                {usage.storage.hostDiskFreeBytes > 0 ? formatBytes(usage.storage.hostDiskFreeBytes) : 'N/A'}
+                {formatBytes(Math.max(0, usage.storage.storageQuotaBytes - usage.storage.postgresDbBytes - usage.storage.mediaBytes))}
               </div>
               <div className="text-[11px] text-slate-400">
-                {usage.storage.hostDiskTotalBytes > 0
-                  ? `of ${formatBytes(usage.storage.hostDiskTotalBytes)} total`
-                  : 'Container volume'}
+                of {formatBytes(usage.storage.storageQuotaBytes)} plan limit
               </div>
             </div>
           </div>

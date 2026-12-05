@@ -114,7 +114,10 @@ export class CampaignArchiveService {
     };
     this.jobs.set(jobId, state);
 
-    void this.runExportFlow(state, campaigns.map((c) => c.id), 5, 100);
+    this.runExportFlow(state, campaigns.map((c) => c.id), 5, 100).catch((err: any) => {
+      state.status = 'FAILED';
+      state.error = err?.message || 'Export failed';
+    });
     return { jobId };
   }
 
@@ -138,7 +141,10 @@ export class CampaignArchiveService {
     };
     this.jobs.set(jobId, state);
 
-    void this.runDeleteFlow(state, campaigns.map((c) => c.id), 5, 100);
+    this.runDeleteFlow(state, campaigns.map((c) => c.id), 5, 100).catch((err: any) => {
+      state.status = 'FAILED';
+      state.error = err?.message || 'Delete failed';
+    });
     return { jobId };
   }
 
@@ -163,12 +169,15 @@ export class CampaignArchiveService {
     };
     this.jobs.set(jobId, state);
 
-    void (async () => {
+    (async () => {
       const ok = await this.runExportFlow(state, campaigns.map((c) => c.id), 5, 65, true);
       if (!ok) return;
       state.processedCount = 0;
       await this.runDeleteFlow(state, campaigns.map((c) => c.id), 65, 100);
-    })();
+    })().catch((err: any) => {
+      state.status = 'FAILED';
+      state.error = err?.message || 'Backup & delete failed';
+    });
 
     return { jobId };
   }

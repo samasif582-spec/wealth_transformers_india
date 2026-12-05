@@ -1,23 +1,24 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { PrivateLayout } from './components/PrivateLayout';
-import { LoginPage } from './routes/auth/login';
-import { DashboardPage } from './routes/dashboard';
-import { ClientsPage } from './routes/clients';
-import { ClientImportPage } from './routes/clients/import';
-import { ClientDetailPage } from './routes/clients/$clientId';
-import { TemplatesPage } from './routes/templates';
-import { TemplateDetailPage } from './routes/templates/$templateId';
-import { CampaignsPage } from './routes/campaigns';
-import { CampaignCreatePage } from './routes/campaigns/new';
-import { CampaignDetailPage } from './routes/campaigns/$campaignId';
-import { BillingPage } from './routes/billing';
-import { AnalyticsPage } from './routes/analytics';
-import { CustomMessagesPage } from './routes/messages';
-import { BirthdayWishesPage } from './routes/birthdays';
-import { SettingsPage } from './routes/settings';
-import { AuditPage } from './routes/audit';
 import { useAuthStore } from './stores/auth.store';
+
+const LoginPage = lazy(() => import('./routes/auth/login').then((m) => ({ default: m.LoginPage })));
+const DashboardPage = lazy(() => import('./routes/dashboard').then((m) => ({ default: m.DashboardPage })));
+const ClientsPage = lazy(() => import('./routes/clients').then((m) => ({ default: m.ClientsPage })));
+const ClientImportPage = lazy(() => import('./routes/clients/import').then((m) => ({ default: m.ClientImportPage })));
+const ClientDetailPage = lazy(() => import('./routes/clients/$clientId').then((m) => ({ default: m.ClientDetailPage })));
+const TemplatesPage = lazy(() => import('./routes/templates').then((m) => ({ default: m.TemplatesPage })));
+const TemplateDetailPage = lazy(() => import('./routes/templates/$templateId').then((m) => ({ default: m.TemplateDetailPage })));
+const CampaignsPage = lazy(() => import('./routes/campaigns').then((m) => ({ default: m.CampaignsPage })));
+const CampaignCreatePage = lazy(() => import('./routes/campaigns/new').then((m) => ({ default: m.CampaignCreatePage })));
+const CampaignDetailPage = lazy(() => import('./routes/campaigns/$campaignId').then((m) => ({ default: m.CampaignDetailPage })));
+const BillingPage = lazy(() => import('./routes/billing').then((m) => ({ default: m.BillingPage })));
+const AnalyticsPage = lazy(() => import('./routes/analytics').then((m) => ({ default: m.AnalyticsPage })));
+const CustomMessagesPage = lazy(() => import('./routes/messages').then((m) => ({ default: m.CustomMessagesPage })));
+const BirthdayWishesPage = lazy(() => import('./routes/birthdays').then((m) => ({ default: m.BirthdayWishesPage })));
+const SettingsPage = lazy(() => import('./routes/settings').then((m) => ({ default: m.SettingsPage })));
+const AuditPage = lazy(() => import('./routes/audit').then((m) => ({ default: m.AuditPage })));
 
 /**
  * Route guard enforcing Super_Admin role strictly.
@@ -33,7 +34,14 @@ const SuperAdminGuard: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
 export const AppRoutes: React.FC = () => {
   return (
-    <Routes>
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-[#F5F5F7] dark:bg-[#0B0D12]">
+          <div className="w-7 h-7 border-2 border-[#0071E3] border-t-transparent rounded-full animate-spin" />
+        </div>
+      }
+    >
+      <Routes>
       {/* Public route */}
       <Route path="/login" element={<LoginPage />} />
 
@@ -78,5 +86,6 @@ export const AppRoutes: React.FC = () => {
       {/* Fallback */}
       <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>
+    </Suspense>
   );
 };

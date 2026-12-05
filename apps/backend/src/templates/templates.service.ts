@@ -139,17 +139,24 @@ export class TemplatesService implements OnModuleInit {
     }
   }
 
-  async onModuleInit() {
+  onModuleInit() {
+    const mode = (process.env.DISPATCH_MODE || 'mock').toLowerCase();
+    if (mode !== 'virtualized') return;
+    void this.syncAllTemplatesBackground();
+  }
+
+  private async syncAllTemplatesBackground() {
     try {
       const templates = await this.prisma.messageTemplate.findMany({
         where: { status: TemplateStatus.APPROVED },
         include: { versions: { orderBy: { versionNumber: 'desc' }, take: 1 } },
       });
-      for (const t of templates) {
-        const v = t.versions[0];
-        if (v) {
+      await Promise.allSettled(
+        templates.map((t) => {
+          const v = t.versions[0];
+          if (!v) return Promise.resolve();
           const vSchema = v.variableSchema as any;
-          await this.syncTemplateToEmulator(
+          return this.syncTemplateToEmulator(
             t.name,
             t.category,
             v.bodyText,
@@ -158,9 +165,9 @@ export class TemplatesService implements OnModuleInit {
             v.footerText || undefined,
             (v.buttons as any) || [],
           );
-        }
-      }
-      this.logger.log(`[WA-Sim Sync] Synced ${templates.length} templates to WA-Sim on port 4020`);
+        }),
+      );
+      this.logger.log(`[WA-Sim Sync] Synced ${templates.length} templates to WA-Sim`);
     } catch (err: any) {
       this.logger.warn(`Could not sync templates to WA-Sim: ${err.message}`);
     }

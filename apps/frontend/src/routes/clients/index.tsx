@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { useQuery, keepPreviousData } from '@tanstack/react-query';
 import {
   Upload,
   Plus,
@@ -18,9 +19,11 @@ import { Badge } from '../../components/ui/Badge';
 import { Modal } from '../../components/ui/Modal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
+import { RetryBanner } from '../../components/ui/RetryBanner';
 import { toast } from '../../components/ui/useToast';
 import { useAuthStore } from '../../stores/auth.store';
 import { apiClient } from '../../lib/api-client';
+import { getCachedValueSync, setCachedValue } from '../messages/chat-cache';
 
 export interface ClientRecord {
   id: string;
@@ -36,11 +39,9 @@ export interface ClientRecord {
 
 export const ClientsPage: React.FC = () => {
   const { user } = useAuthStore();
-  const [clients, setClients] = useState<ClientRecord[]>([]);
-  const [totalCount, setTotalCount] = useState<number>(0);
-  const [loading, setLoading] = useState<boolean>(true);
   const [page, setPage] = useState<number>(1);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [consentFilter, setConsentFilter] = useState<string>('ALL');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -52,14 +53,6 @@ export const ClientsPage: React.FC = () => {
   const [isBulkDeleteOpen, setIsBulkDeleteOpen] = useState(false);
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
 
-  const allSelected = clients.length > 0 && clients.every((c) => selectedIds.includes(c.id));
-  const toggleSelectAll = () => {
-    if (allSelected) {
-      setSelectedIds([]);
-    } else {
-      setSelectedIds(clients.map((c) => c.id));
-    }
-  };
   const toggleSelectOne = (id: string) => {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
@@ -92,36 +85,61 @@ export const ClientsPage: React.FC = () => {
     dateOfBirth: '',
   });
 
-  const fetchClients = async () => {
-    try {
-      setLoading(true);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, categoryFilter, consentFilter]);
+
+  const isDefaultView = page === 1 && !debouncedSearch && categoryFilter === 'ALL' && consentFilter === 'ALL';
+
+  const {
+    data: clientsPayload,
+    isLoading: loading,
+    isFetching,
+    isError,
+    refetch: fetchClients,
+  } = useQuery<{ data: ClientRecord[]; total: number }>({
+    queryKey: ['clients', { page, search: debouncedSearch, categoryFilter, consentFilter }],
+    staleTime: 60_000,
+    gcTime: 10 * 60_000,
+    placeholderData: keepPreviousData,
+    initialData: () =>
+      isDefaultView
+        ? getCachedValueSync<{ data: ClientRecord[]; total: number }>('wt:clients:p1')
+        : undefined,
+    queryFn: async () => {
       const params: any = { page, limit: 25 };
-      if (search.trim()) params.q = search.trim();
+      if (debouncedSearch) params.q = debouncedSearch;
       if (categoryFilter !== 'ALL') params.categoryTier = categoryFilter;
       if (consentFilter !== 'ALL') params.communicationConsent = consentFilter;
 
       const res = await apiClient.get('/clients', { params });
       const cData = res.data;
       const list: ClientRecord[] = Array.isArray(cData) ? cData : cData.data || [];
-      setClients(list);
-      setTotalCount(cData.total ?? list.length);
-    } catch (err: any) {
-      toast.error('Query Failed', err.message || 'Could not fetch clients from database');
-    } finally {
-      setLoading(false);
+      const payload = { data: list, total: cData.total ?? list.length };
+      if (isDefaultView) {
+        void setCachedValue('wt:clients:p1', payload);
+      }
+      return payload;
+    },
+  });
+
+  const clients = clientsPayload?.data ?? [];
+  const totalCount = clientsPayload?.total ?? clients.length;
+  const allSelected = clients.length > 0 && clients.every((c) => selectedIds.includes(c.id));
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(clients.map((c) => c.id));
     }
   };
-
-  useEffect(() => {
-    setPage(1);
-  }, [search, categoryFilter, consentFilter]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchClients();
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [page, search, categoryFilter, consentFilter]);
 
   const handleAddClient = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -335,12 +353,12 @@ export const ClientsPage: React.FC = () => {
         </div>
         <div className="flex items-center gap-3">
           <button
-            onClick={fetchClients}
-            disabled={loading}
+            onClick={() => void fetchClients()}
+            disabled={isFetching}
             className="p-2 text-slate-500 hover:text-slate-900 dark:hover:text-white rounded-full hover:bg-black/[0.04] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
             title="Refresh Directory"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />
           </button>
           <button
             onClick={toggleSelectAll}
@@ -412,11 +430,23 @@ export const ClientsPage: React.FC = () => {
         </div>
       </div>
 
+      {isError && (
+        <RetryBanner
+          message={
+            clients.length > 0
+              ? 'Could not refresh clients — showing cached list.'
+              : 'Could not load clients — backend may be restarting.'
+          }
+          onRetry={() => void fetchClients()}
+          isRetrying={isFetching}
+        />
+      )}
+
       {/* Directory Table */}
       <DataTable
         columns={columns}
         data={clients}
-        loading={loading}
+        loading={loading && clients.length === 0}
         total={totalCount}
         page={page}
         limit={25}

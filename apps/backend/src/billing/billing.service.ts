@@ -116,7 +116,7 @@ export class BillingService {
 
     const storageQuotaBytes =
       this.settingsService.get<number>('storage_quota_bytes') ||
-      Number(this.configService.get<string>('STORAGE_QUOTA_BYTES') || 10737418240);
+      Number(this.configService.get<string>('STORAGE_QUOTA_BYTES') || 1073741824);
 
     const basePackagePrice = Number(
       this.configService.get<string>('BASE_PACKAGE_PRICE_INR') || '0',
@@ -233,7 +233,7 @@ export class BillingService {
     );
 
     const postgresDbBytes = Number(dbSizeResult?.[0]?.size ?? 0);
-    const totalUsedStorageBytes = diskStats.totalChatDiskBytes + postgresDbBytes;
+    const totalUsedStorageBytes = diskStats.mediaBytes + postgresDbBytes;
     const storageUsagePct =
       pricing.storageQuotaBytes > 0
         ? Math.min(

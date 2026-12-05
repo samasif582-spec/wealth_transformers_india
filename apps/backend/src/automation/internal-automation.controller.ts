@@ -109,13 +109,18 @@ export class InternalAutomationController {
   @Get('automation/birthday-clients')
   async getBirthdayClients(@Query('date') date?: string) {
     const targetDate = date || getISTDateMMDD();
+    const [monthStr, dayStr] = targetDate.split('-');
+    const month = parseInt(monthStr, 10);
+    const day = parseInt(dayStr, 10);
 
     const clients = await this.prisma.$queryRaw<
       Array<{ id: string; full_name: string; whatsapp_number: string; preferred_language: string }>
     >`
       SELECT id, full_name, whatsapp_number, preferred_language
       FROM clients
-      WHERE TO_CHAR(date_of_birth, 'MM-DD') = ${targetDate}
+      WHERE date_of_birth IS NOT NULL
+        AND EXTRACT(MONTH FROM date_of_birth)::int = ${month}
+        AND EXTRACT(DAY FROM date_of_birth)::int = ${day}
         AND communication_consent = 'OPTED_IN'
         AND deleted_at IS NULL
         AND account_status = 'ACTIVE'

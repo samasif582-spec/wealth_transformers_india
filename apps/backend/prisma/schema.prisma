@@ -232,6 +232,7 @@ model Client {
   @@index([dateOfBirth])
   @@index([createdAt])
   @@index([deletedAt])
+  @@index([deletedAt, createdAt(sort: Desc)])
   @@index([deletedAt, lastMessageAt(sort: Desc)])
   @@index([deletedAt, communicationConsent])
   @@index([deletedAt, categoryTier])
