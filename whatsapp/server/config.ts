@@ -50,6 +50,7 @@ export interface EmulatorEnvConfig {
   selfPhone: string;
   lifecycleDeliveredMs: number;
   lifecycleReadMs: number;
+  autoReadReceipts: boolean;
   enforce24hWindow: boolean;
   enforceOptIn: boolean;
   pricingRatesUsd: Record<ConversationCategory, number>;
@@ -136,6 +137,7 @@ export function loadEnvConfig(): EmulatorEnvConfig {
     selfPhone: (process.env.EMULATOR_SELF_PHONE || '').trim(),
     lifecycleDeliveredMs: parseNumber(process.env.EMULATOR_LIFECYCLE_DELIVERED_MS, 450),
     lifecycleReadMs: parseNumber(process.env.EMULATOR_LIFECYCLE_READ_MS, 1400),
+    autoReadReceipts: parseBool(process.env.EMULATOR_AUTO_READ, false),
     enforce24hWindow: parseBool(process.env.EMULATOR_ENFORCE_24H_WINDOW, true),
     enforceOptIn: parseBool(process.env.EMULATOR_ENFORCE_OPT_IN, true),
     pricingRatesUsd: parseJsonObject(process.env.EMULATOR_PRICING_RATES, DEFAULT_PRICING_RATES),
@@ -146,10 +148,10 @@ export function loadEnvConfig(): EmulatorEnvConfig {
     clientSeedCount: parseNumber(process.env.EMULATOR_CLIENT_SEED_COUNT, 0),
     broadcastThroughputPerSec: parseNumber(process.env.EMULATOR_BROADCAST_THROUGHPUT, 25),
     broadcastConcurrency: parseNumber(process.env.EMULATOR_BROADCAST_CONCURRENCY, 8),
-    rateLimitPerSecond: parseNumber(process.env.EMULATOR_RATE_LIMIT_PER_SEC, 80),
-    rateLimitPerMinute: parseNumber(process.env.EMULATOR_RATE_LIMIT_PER_MIN, 1200),
+    rateLimitPerSecond: parseNumber(process.env.EMULATOR_RATE_LIMIT_PER_SEC, 120),
+    rateLimitPerMinute: parseNumber(process.env.EMULATOR_RATE_LIMIT_PER_MIN, 10000),
     pairRateLimitPerMinute: parseNumber(process.env.EMULATOR_PAIR_RATE_LIMIT_PER_MIN, 15),
-    dailyTemplateLimit: parseNumber(process.env.EMULATOR_DAILY_TEMPLATE_LIMIT, 1000),
+    dailyTemplateLimit: parseNumber(process.env.EMULATOR_DAILY_TEMPLATE_LIMIT, 100000),
   };
 }
 

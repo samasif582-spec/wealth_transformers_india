@@ -27,6 +27,25 @@ export function verifyHubSignature256(
   return crypto.timingSafeEqual(a, b);
 }
 
+const MAX_CONCURRENT_WEBHOOKS = 8;
+let activeWebhookDispatches = 0;
+const webhookWaitQueue: Array<() => void> = [];
+
+async function acquireWebhookSlot(): Promise<void> {
+  if (activeWebhookDispatches < MAX_CONCURRENT_WEBHOOKS) {
+    activeWebhookDispatches++;
+    return;
+  }
+  await new Promise<void>((resolve) => webhookWaitQueue.push(resolve));
+  activeWebhookDispatches++;
+}
+
+function releaseWebhookSlot(): void {
+  activeWebhookDispatches = Math.max(0, activeWebhookDispatches - 1);
+  const next = webhookWaitQueue.shift();
+  if (next) next();
+}
+
 export async function dispatchWebhook(input: WebhookDispatchInput): Promise<WebhookLogEntry> {
   const id = `wh_${crypto.randomUUID().slice(0, 12)}`;
   const timestamp = new Date().toISOString();
@@ -63,45 +82,50 @@ export async function dispatchWebhook(input: WebhookDispatchInput): Promise<Webh
   let lastError = 'Network error';
   let lastStatus: number | null = null;
 
-  for (let attempt = 0; attempt < retryDelaysMs.length; attempt++) {
-    if (retryDelaysMs[attempt] > 0) {
-      await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
-    }
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
-
-    try {
-      const res = await fetch(input.targetUrl, {
-        method: 'POST',
-        headers,
-        body,
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      lastStatus = res.status;
-
-      if (res.ok || res.status < 500) {
-        const durationMs = Date.now() - startedAt;
-        return {
-          id,
-          event: input.event,
-          phoneNumberId: input.phoneNumberId,
-          targetUrl: input.targetUrl,
-          timestamp,
-          statusCode: res.status,
-          ok: res.ok,
-          durationMs,
-          signatureHeader: signature,
-          error: res.ok ? undefined : `HTTP ${res.status} ${res.statusText}`,
-          payload: input.payload,
-        };
+  await acquireWebhookSlot();
+  try {
+    for (let attempt = 0; attempt < retryDelaysMs.length; attempt++) {
+      if (retryDelaysMs[attempt] > 0) {
+        await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
       }
-      lastError = `HTTP ${res.status} ${res.statusText}`;
-    } catch (err) {
-      clearTimeout(timeout);
-      lastError = err instanceof Error ? err.message : 'Network error';
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+
+      try {
+        const res = await fetch(input.targetUrl, {
+          method: 'POST',
+          headers,
+          body,
+          signal: controller.signal,
+        });
+        clearTimeout(timeout);
+        lastStatus = res.status;
+
+        if (res.ok || res.status < 500) {
+          const durationMs = Date.now() - startedAt;
+          return {
+            id,
+            event: input.event,
+            phoneNumberId: input.phoneNumberId,
+            targetUrl: input.targetUrl,
+            timestamp,
+            statusCode: res.status,
+            ok: res.ok,
+            durationMs,
+            signatureHeader: signature,
+            error: res.ok ? undefined : `HTTP ${res.status} ${res.statusText}`,
+            payload: input.payload,
+          };
+        }
+        lastError = `HTTP ${res.status} ${res.statusText}`;
+      } catch (err) {
+        clearTimeout(timeout);
+        lastError = err instanceof Error ? err.message : 'Network error';
+      }
     }
+  } finally {
+    releaseWebhookSlot();
   }
 
   const durationMs = Date.now() - startedAt;

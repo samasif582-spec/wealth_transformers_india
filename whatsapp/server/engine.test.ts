@@ -32,6 +32,7 @@ function makeTestEnv(overrides?: Partial<EmulatorEnvConfig>): EmulatorEnvConfig 
     selfPhone: '',
     lifecycleDeliveredMs: 25,
     lifecycleReadMs: 60,
+    autoReadReceipts: true,
     enforce24hWindow: true,
     enforceOptIn: true,
     pricingRatesUsd: {

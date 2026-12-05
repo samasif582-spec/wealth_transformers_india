@@ -3,6 +3,7 @@ import {
   ExecutionContext,
   UnauthorizedException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { Reflector } from '@nestjs/core';
@@ -11,6 +12,7 @@ import { IS_PUBLIC_KEY } from '../../common/decorators/public.decorator';
 import { RedisService } from '../../redis/redis.service';
 import { SESSION_INACTIVITY_MAX_SECONDS } from '../auth.constants';
 import { JwtPayload } from '../auth.service';
+import { HybridJwtService } from '../hybrid-jwt.service';
 
 @Injectable()
 export class JwtAuthGuard extends AuthGuard('jwt') {
@@ -19,8 +21,24 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
   constructor(
     private readonly reflector: Reflector,
     private readonly redis: RedisService,
+    @Optional() private readonly hybridJwt?: HybridJwtService,
   ) {
     super();
+  }
+
+  private extractToken(context: ExecutionContext): string | null {
+    const req = context.switchToHttp().getRequest<{
+      headers?: { authorization?: string };
+      query?: { token?: string };
+    }>();
+    const authHeader = req?.headers?.authorization;
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      return authHeader.slice(7).trim();
+    }
+    if (typeof req?.query?.token === 'string' && req.query.token.trim()) {
+      return req.query.token.trim();
+    }
+    return null;
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -33,15 +51,32 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       return true;
     }
 
-    let result = super.canActivate(context);
-    if (result instanceof Observable) {
-      result = await firstValueFrom(result);
+    const rawToken = this.extractToken(context);
+    if (rawToken && this.hybridJwt?.isHybridToken(rawToken)) {
+      try {
+        const verified = this.hybridJwt.verify(rawToken);
+        const req = context.switchToHttp().getRequest<{ user?: JwtPayload }>();
+        req.user = {
+          sub: verified.sub,
+          role: verified.role,
+          jti: verified.jti,
+          iat: verified.iat,
+          exp: verified.exp,
+        };
+      } catch {
+        throw new UnauthorizedException('Invalid or expired hybrid token');
+      }
     } else {
-      result = await result;
-    }
+      let result = super.canActivate(context);
+      if (result instanceof Observable) {
+        result = await firstValueFrom(result);
+      } else {
+        result = await result;
+      }
 
-    if (!result) {
-      return false;
+      if (!result) {
+        return false;
+      }
     }
 
     const request = context.switchToHttp().getRequest<{ user?: JwtPayload }>();

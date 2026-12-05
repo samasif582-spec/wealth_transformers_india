@@ -19,10 +19,10 @@ export const DEFAULT_FAILURE_INJECTION: FailureInjectionConfig = {
 
 export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   enabled: true,
-  messagesPerSecond: 80,
-  messagesPerMinute: 1200,
+  messagesPerSecond: 120,
+  messagesPerMinute: 10000,
   pairMessagesPerMinute: 15,
-  dailyTemplateLimit: 1000,
+  dailyTemplateLimit: 100000,
 };
 
 /**

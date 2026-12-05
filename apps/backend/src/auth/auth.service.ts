@@ -4,11 +4,14 @@ import {
   BadRequestException,
   NotFoundException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
+import { HybridJwtService } from './hybrid-jwt.service';
+import { PqcColumnService } from '../crypto/pqc-column.service';
 import { UserRole, AccountStatus, AuditActionType } from '@prisma/client';
 import * as speakeasy from 'speakeasy';
 import * as qrcode from 'qrcode';
@@ -74,6 +77,8 @@ export class AuthService {
     private readonly config: ConfigService,
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
+    @Optional() private readonly hybridJwt?: HybridJwtService,
+    @Optional() private readonly pqcColumn?: PqcColumnService,
   ) {}
 
   issueTokenPair(userId: string, role: string): TokenPair {
@@ -86,6 +91,18 @@ export class AuthService {
 
     const accessJti = uuidv4();
     const refreshJti = uuidv4();
+
+    if (this.hybridJwt?.isEnabled()) {
+      const accessToken = this.hybridJwt.sign(
+        { sub: userId, role, jti: accessJti },
+        accessTtl,
+      );
+      const refreshToken = this.hybridJwt.sign(
+        { sub: userId, role, jti: refreshJti },
+        refreshTtl,
+      );
+      return { accessToken, refreshToken, expiresIn: accessTtl };
+    }
 
     const accessToken = this.jwtService.sign(
       { sub: userId, role, jti: accessJti },
@@ -101,6 +118,9 @@ export class AuthService {
   }
 
   verifyToken(token: string): JwtPayload {
+    if (this.hybridJwt?.isHybridToken(token)) {
+      return this.hybridJwt.verify(token);
+    }
     return this.jwtService.verify<JwtPayload>(token);
   }
 
@@ -196,8 +216,13 @@ export class AuthService {
         throw new UnauthorizedException('TOTP code is required');
       }
 
+      const totpSecret =
+        (user as any).totpSecretEnc && this.pqcColumn
+          ? this.pqcColumn.decryptColumn((user as any).totpSecretEnc, 'users', user.id)
+          : user.totpSecret!;
+
       const isTotpValid = speakeasy.totp.verify({
-        secret: user.totpSecret!,
+        secret: totpSecret,
         encoding: 'base32',
         token: loginDto.totpCode,
         window: 1,
@@ -429,9 +454,19 @@ export class AuthService {
 
     const qrCodeDataUrl = await qrcode.toDataURL(secret.otpauth_url!);
 
+    const encrypted = this.pqcColumn?.isEnabled()
+      ? this.pqcColumn.encryptColumn(secret.base32, 'users', userId)
+      : null;
+
     await this.prisma.user.update({
       where: { id: userId },
-      data: { totpSecret: secret.base32 },
+      data: encrypted
+        ? {
+            totpSecret: null,
+            totpSecretEnc: encrypted.ciphertext,
+            totpSecretKid: encrypted.kid,
+          }
+        : { totpSecret: secret.base32 },
     });
 
     return {
@@ -448,12 +483,17 @@ export class AuthService {
       where: { id: userId, deletedAt: null },
     });
 
-    if (!user || !user.totpSecret) {
+    const totpSecret =
+      (user as any)?.totpSecretEnc && this.pqcColumn
+        ? this.pqcColumn.decryptColumn((user as any).totpSecretEnc, 'users', userId)
+        : user?.totpSecret;
+
+    if (!user || !totpSecret) {
       throw new BadRequestException('TOTP setup has not been initiated');
     }
 
     const isValid = speakeasy.totp.verify({
-      secret: user.totpSecret,
+      secret: totpSecret,
       encoding: 'base32',
       token: code,
       window: 1,

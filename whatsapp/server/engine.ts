@@ -491,6 +491,7 @@ export function createSeedState(env: EmulatorEnvConfig): EmulatorState {
       apiKeyConfigured: Boolean(env.apiKey),
       lifecycleDeliveredMs: env.lifecycleDeliveredMs,
       lifecycleReadMs: env.lifecycleReadMs,
+      autoReadReceipts: env.autoReadReceipts,
       autoMarkReadOnAutoReply: true,
       enforce24hWindow: env.enforce24hWindow,
       enforceOptIn: env.enforceOptIn,
@@ -1588,7 +1589,7 @@ export class EmulatorEngine {
         }
       }, deliveredMs);
 
-      if (shouldRead) {
+      if (shouldRead && this.state.settings.autoReadReceipts) {
         this.scheduleTimer(() => {
           const current = this.findMessage(message.id);
           if (current && (current.status === 'delivered' || current.status === 'sent')) {
@@ -2030,29 +2031,49 @@ export class EmulatorEngine {
     if (!chat) return null;
 
     const msgs = this.state.messages[chatId] || [];
-    const updated: Message[] = [];
+    const updatedInbound: Message[] = [];
+    const updatedOutbound: Message[] = [];
     for (const msg of msgs) {
       if (msg.direction === 'inbound' && msg.status !== 'read') {
         msg.status = 'read';
-        updated.push(msg);
+        updatedInbound.push(msg);
+      } else if (
+        msg.direction === 'outbound' &&
+        (msg.status === 'sent' || msg.status === 'delivered')
+      ) {
+        msg.status = 'read';
+        updatedOutbound.push(msg);
       }
     }
 
     const hadUnread = chat.unreadCount > 0;
     chat.unreadCount = 0;
 
-    if (hadUnread || updated.length > 0) {
+    if (hadUnread || updatedInbound.length > 0 || updatedOutbound.length > 0) {
       const phoneCfg = this.getPhoneConfig(chat.phoneNumberId);
       this.persist();
       this.emit({ type: 'chat:updated', payload: chat });
-      for (const m of updated) {
+      for (const m of [...updatedInbound, ...updatedOutbound]) {
         this.emit({ type: 'message:updated', payload: { chatId, message: m } });
       }
-      if (updated.length > 0) {
+      if (updatedInbound.length > 0) {
         this.recordWebhook(
           'message.status',
           buildCloudWebhookEnvelope('statuses', phoneCfg, {
-            id: updated[updated.length - 1].id,
+            id: updatedInbound[updatedInbound.length - 1].id,
+            status: 'read',
+            timestamp: String(Math.floor(Date.now() / 1000)),
+            chat_id: chatId,
+          }),
+          phoneCfg.id
+        );
+      }
+      for (const outMsg of updatedOutbound) {
+        this.syncBroadcastRecipientStatus(outMsg.id, 'read');
+        this.recordWebhook(
+          'message.status',
+          buildCloudWebhookEnvelope('statuses', phoneCfg, {
+            id: outMsg.id,
             status: 'read',
             timestamp: String(Math.floor(Date.now() / 1000)),
             chat_id: chatId,

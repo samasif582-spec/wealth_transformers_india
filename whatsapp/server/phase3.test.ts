@@ -24,6 +24,7 @@ function makePhase3Env(overrides?: Partial<EmulatorEnvConfig>): EmulatorEnvConfi
     selfPhone: '',
     lifecycleDeliveredMs: 20,
     lifecycleReadMs: 45,
+    autoReadReceipts: true,
     enforce24hWindow: true,
     enforceOptIn: true,
     pricingRatesUsd: {

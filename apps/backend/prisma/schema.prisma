@@ -166,7 +166,7 @@ enum QualityRating {
 model User {
   id               String        @id @default(uuid()) @db.Uuid
   email            String        @unique @db.VarChar(320)
-  passwordHash     String        @map("password_hash") @db.VarChar(72)
+  passwordHash     String        @map("password_hash") @db.VarChar(255)
   fullName         String        @map("full_name") @db.VarChar(150)
   role             UserRole
   accountStatus    AccountStatus @default(ACTIVE) @map("account_status")
@@ -174,6 +174,8 @@ model User {
   lockedAt         DateTime?     @map("locked_at") @db.Timestamptz
   lastActivityAt   DateTime?     @map("last_activity_at") @db.Timestamptz
   totpSecret       String?       @map("totp_secret") @db.VarChar(256)
+  totpSecretEnc    Bytes?        @map("totp_secret_enc") @db.ByteA
+  totpSecretKid    String?       @map("totp_secret_kid") @db.VarChar(64)
   totpEnabled      Boolean       @default(false) @map("totp_enabled")
   refreshTokenHash String?       @map("refresh_token_hash") @db.VarChar(255)
   createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz
@@ -199,8 +201,14 @@ model Client {
   id                   String        @id @default(uuid()) @db.Uuid
   fullName             String        @map("full_name") @db.VarChar(150)
   whatsappNumber       String        @unique @map("whatsapp_number") @db.VarChar(20)
+  whatsappNumberHash   String?       @unique @map("whatsapp_number_hash") @db.VarChar(64)
+  whatsappNumberEnc    Bytes?        @map("whatsapp_number_enc") @db.ByteA
   email                String?       @unique @db.VarChar(320)
+  emailHash            String?       @map("email_hash") @db.VarChar(64)
+  emailEnc             Bytes?        @map("email_enc") @db.ByteA
   dateOfBirth          DateTime?     @map("date_of_birth") @db.Date
+  dateOfBirthEnc       Bytes?        @map("date_of_birth_enc") @db.ByteA
+  piiKid               String?       @map("pii_kid") @db.VarChar(64)
   categoryTier         CategoryTier  @map("category_tier")
   communicationConsent ConsentStatus @default(PENDING) @map("communication_consent")
   preferredLanguage    String        @map("preferred_language") @db.VarChar(5)
@@ -225,6 +233,7 @@ model Client {
 
   @@index([whatsappNumber])
   @@index([email])
+  @@index([emailHash])
   @@index([categoryTier])
   @@index([communicationConsent])
   @@index([accountStatus])
@@ -593,6 +602,8 @@ model ChatMessage {
   type         String    @default("custom") @db.VarChar(16)
   direction    String    @db.VarChar(16)
   body         String    @db.Text
+  bodyEnc      Bytes?    @map("body_enc") @db.ByteA
+  bodyKid      String?   @map("body_kid") @db.VarChar(64)
   mediaUrl     String?   @map("media_url") @db.Text
   mediaType    String?   @map("media_type") @db.VarChar(16)
   filename     String?   @db.VarChar(255)

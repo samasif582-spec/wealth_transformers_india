@@ -22,6 +22,7 @@ import { HealthModule } from './health/health.module';
 import { BillingModule } from './billing/billing.module';
 import { ChatModule } from './chat/chat.module';
 import { AdminModule } from './admin/admin.module';
+import { CryptoModule } from './crypto/crypto.module';
 import { GlobalExceptionFilter } from './common/filters/global-exception.filter';
 import { AuditInterceptor } from './common/interceptors/audit.interceptor';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
@@ -53,6 +54,7 @@ import { RolesGuard } from './auth/guards/roles.guard';
     // ── Core infrastructure ─────────────────────────────────────────────────
     PrismaModule,
     RedisModule,
+    CryptoModule,
     QueueModule,
     QueueWorkerModule,
 

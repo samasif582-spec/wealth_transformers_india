@@ -548,6 +548,7 @@ export interface EmulatorSettings {
   apiKeyConfigured: boolean;
   lifecycleDeliveredMs: number;
   lifecycleReadMs: number;
+  autoReadReceipts?: boolean;
   autoMarkReadOnAutoReply: boolean;
   enforce24hWindow: boolean;
   enforceOptIn: boolean;
