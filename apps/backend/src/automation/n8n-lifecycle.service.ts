@@ -24,6 +24,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { MetaMessagesAdapter, TemplateComponent } from '../templates/meta-messages.adapter';
 import { ChatStorageService } from '../clients/chat-storage.service';
+import { ChatEventsService } from '../clients/chat-events.service';
 import { getISTDateMMDD, getISTYear } from './internal-automation.controller';
 
 const execAsync = promisify(exec);
@@ -60,6 +61,7 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly metaAdapter?: MetaMessagesAdapter,
     @Optional() private readonly chatStorage?: ChatStorageService,
     @Optional() private readonly redis?: RedisService,
+    @Optional() private readonly chatEvents?: ChatEventsService,
   ) {}
 
   onModuleInit() {
@@ -556,23 +558,24 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
         const msgStatus = sendRes.success ? 'SENT' : 'FAILED';
         const msgBody = `${headline}${renderedBody}`;
         const now = new Date();
+        const chatItem = {
+          id: crypto.randomUUID(),
+          type: 'campaign' as const,
+          direction: 'outbound' as const,
+          body: msgBody,
+          mediaUrl: cacheableImg,
+          mediaType: cacheableImg ? ('image' as const) : undefined,
+          status: msgStatus,
+          wamid: sendRes.wamid,
+          errorMessage: sendRes.errorMessage,
+          campaignType: CampaignType.BIRTHDAY,
+          campaignName: campaign.name,
+          footerText: ver?.footerText || undefined,
+          buttons: Array.isArray(ver?.buttons) ? (ver.buttons as any) : undefined,
+          timestamp: now.toISOString(),
+        };
         await Promise.all([
-          this.chatStorage.appendMessage(c.id, {
-            id: crypto.randomUUID(),
-            type: 'campaign',
-            direction: 'outbound',
-            body: msgBody,
-            mediaUrl: cacheableImg,
-            mediaType: cacheableImg ? 'image' : undefined,
-            status: msgStatus,
-            wamid: sendRes.wamid,
-            errorMessage: sendRes.errorMessage,
-            campaignType: CampaignType.BIRTHDAY,
-            campaignName: campaign.name,
-            footerText: ver?.footerText || undefined,
-            buttons: Array.isArray(ver?.buttons) ? (ver.buttons as any) : undefined,
-            timestamp: now.toISOString(),
-          }),
+          this.chatStorage.appendMessage(c.id, chatItem),
           this.prisma.client
             .updateMany({
               where: { id: c.id },
@@ -585,6 +588,11 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
             })
             .catch(() => {}),
         ]);
+        this.chatEvents?.emit({
+          type: 'message:new',
+          clientId: c.id,
+          message: chatItem,
+        });
       }
 
       if (sendRes.success) dispatched++;

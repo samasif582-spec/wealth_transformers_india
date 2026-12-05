@@ -410,8 +410,20 @@ export class CampaignsService {
     });
 
     const now = new Date();
+    const pricingRate = campaign.template.category === 'MARKETING' ? 0.7854 : 0.1258;
 
-    // In a transaction, update status to EXECUTING, record recipients & initial message logs
+    const preparedJobs = eligibleClients.map((client) => {
+      const idempotencyKey = crypto
+        .createHash('sha256')
+        .update(`${id}:${client.id}:${campaign.templateId}`)
+        .digest('hex');
+      return {
+        client,
+        idempotencyKey,
+      };
+    });
+
+    // Fast bulk transaction (<200ms for thousands of clients) — avoids 5s Prisma interactive tx timeout
     const updated = await this.prisma.$transaction(async (tx) => {
       const camp = await tx.campaign.update({
         where: { id },
@@ -430,28 +442,18 @@ export class CampaignsService {
         },
       });
 
-      // Insert recipients snapshot (ignore duplicates)
-      for (const client of eligibleClients) {
-        await tx.campaignRecipient.upsert({
-          where: { campaignId_clientId: { campaignId: id, clientId: client.id } },
-          create: {
+      if (preparedJobs.length > 0) {
+        await tx.campaignRecipient.createMany({
+          data: preparedJobs.map(({ client }) => ({
             campaignId: id,
             clientId: client.id,
             consentVerified: true,
-          },
-          update: { consentVerified: true },
+          })),
+          skipDuplicates: true,
         });
 
-        // Generate SHA256 Idempotency Key (Property P2)
-        const idempotencyKey = crypto
-          .createHash('sha256')
-          .update(`${id}:${client.id}:${campaign.templateId}`)
-          .digest('hex');
-
-        // Initial QUEUED message log
-        await tx.messageLog.upsert({
-          where: { idempotencyKey },
-          create: {
+        await tx.messageLog.createMany({
+          data: preparedJobs.map(({ client, idempotencyKey }) => ({
             campaignId: id,
             clientId: client.id,
             templateId: campaign.templateId,
@@ -459,16 +461,24 @@ export class CampaignsService {
             idempotencyKey,
             deliveryStatus: DeliveryStatus.QUEUED,
             variableValues: { '1': client.fullName },
-            pricingRateInr: campaign.template.category === 'MARKETING' ? 0.7854 : 0.1258,
-          },
-          update: {},
+            pricingRateInr: pricingRate,
+          })),
+          skipDuplicates: true,
         });
+      }
 
-        // Add to BullMQ queue if queue initialized
-        if (this.campaignQueue) {
-          await this.campaignQueue.add(
-            'send-message',
-            {
+      return camp;
+    });
+
+    // Bulk-enqueue all jobs outside the DB transaction in chunks of 500 with deterministic jobId
+    if (this.campaignQueue && preparedJobs.length > 0) {
+      const CHUNK_SIZE = 500;
+      for (let i = 0; i < preparedJobs.length; i += CHUNK_SIZE) {
+        const chunk = preparedJobs.slice(i, i + CHUNK_SIZE);
+        await this.campaignQueue.addBulk(
+          chunk.map(({ client, idempotencyKey }) => ({
+            name: 'send-message',
+            data: {
               campaignId: id,
               clientId: client.id,
               phone: client.whatsappNumber,
@@ -476,17 +486,15 @@ export class CampaignsService {
               templateId: campaign.templateId,
               idempotencyKey,
             },
-            {
-              jobId: idempotencyKey, // Prevents duplicate BullMQ enqueueing
+            opts: {
+              jobId: idempotencyKey,
               attempts: 5,
               backoff: { type: 'exponential', delay: 30000 },
             },
-          );
-        }
+          })),
+        );
       }
-
-      return camp;
-    });
+    }
 
     this.logger.log(
       `🚀 Campaign ${campaign.name} (${id}) dispatched to ${eligibleClients.length} opted-in clients`,

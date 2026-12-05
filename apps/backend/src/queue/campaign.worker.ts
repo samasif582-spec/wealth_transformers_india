@@ -5,13 +5,17 @@ import {
   Logger,
   Inject,
   Optional,
+  forwardRef,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Worker, Job } from 'bullmq';
+import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { AuditService } from '../audit/audit.service';
 import { MetaMessagesAdapter, TemplateComponent } from '../templates/meta-messages.adapter';
+import { ChatStorageService, StoredChatMessage } from '../clients/chat-storage.service';
+import { ChatEventsService } from '../clients/chat-events.service';
 import { QUEUE_NAMES, getRedisConnection } from './queue.constants';
 import {
   CampaignStatus,
@@ -42,6 +46,8 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
     private readonly config: ConfigService,
     private readonly metaAdapter: MetaMessagesAdapter,
     private readonly auditService: AuditService,
+    @Optional() @Inject(forwardRef(() => ChatStorageService)) private readonly chatStorage?: ChatStorageService,
+    @Optional() @Inject(forwardRef(() => ChatEventsService)) private readonly chatEvents?: ChatEventsService,
     @Optional() @Inject('QUEUE_CONFIG') private readonly injectedQueueConfig?: any,
   ) {}
 
@@ -293,16 +299,66 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
 
     // 7. Handle Dispatch Outcome
     if (sendResult.success && sendResult.wamid) {
+      const sentAt = new Date();
       await this.prisma.messageLog.updateMany({
         where: { idempotencyKey },
         data: {
           deliveryStatus: DeliveryStatus.SENT,
           metaMessageId: sendResult.wamid,
-          sentAt: new Date(),
+          sentAt,
           retryCount: job.attemptsMade,
           errorCode: null,
           errorMessage: null,
         },
+      });
+
+      // Persist sent template to WhatsApp Chats (chat_messages + Client summary + SSE)
+      const renderedBody = (approvedVersion?.bodyText || `[Template: ${template.name}]`).replace(
+        /\{\{1\}\}/g,
+        recipientName,
+      );
+      const headline = approvedVersion?.headerText ? `${approvedVersion.headerText}\n` : '';
+      const fullBody = `${headline}${renderedBody}`;
+      const cacheableImageUrl =
+        approvedVersion?.headerType === 'IMAGE' && mediaUrl && approvedVersion?.id
+          ? `/api/v1/templates/${template.id}/header-image?v=${approvedVersion.id}`
+          : undefined;
+
+      const chatItem: StoredChatMessage = {
+        id: crypto.randomUUID(),
+        type: 'campaign',
+        direction: 'outbound',
+        body: fullBody,
+        mediaUrl: cacheableImageUrl,
+        mediaType: cacheableImageUrl ? 'image' : undefined,
+        status: 'SENT',
+        wamid: sendResult.wamid,
+        campaignType: template.category,
+        campaignName: template.name,
+        footerText: approvedVersion?.footerText || undefined,
+        buttons: Array.isArray(approvedVersion?.buttons) ? (approvedVersion.buttons as any) : undefined,
+        timestamp: sentAt.toISOString(),
+      };
+
+      await Promise.all([
+        this.chatStorage?.appendMessage(clientId, chatItem).catch(() => {}),
+        this.prisma.client
+          .updateMany({
+            where: { id: clientId },
+            data: {
+              lastMessageAt: sentAt,
+              lastMessagePreview: fullBody.slice(0, 240),
+              lastMessageDirection: 'outbound',
+              lastMessageStatus: 'SENT',
+            },
+          })
+          .catch(() => {}),
+      ]);
+
+      this.chatEvents?.emit({
+        type: 'message:new',
+        clientId,
+        message: chatItem,
       });
 
       this.logger.log(

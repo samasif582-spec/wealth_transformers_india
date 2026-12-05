@@ -270,7 +270,7 @@ export class AutomationService {
       WHERE communication_consent = 'OPTED_IN'
         AND deleted_at IS NULL
         AND account_status = 'ACTIVE'
-      LIMIT 10
+      ORDER BY full_name ASC
     `;
 
     let template = await this.prisma.messageTemplate.findFirst({
@@ -287,13 +287,21 @@ export class AutomationService {
     });
 
     if (!template) {
+      const systemUser = await this.prisma.user.findFirst({
+        where: { deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
+      });
+      if (!systemUser) {
+        throw new Error('No active user found to create fallback festival template');
+      }
       template = await this.prisma.messageTemplate.create({
         data: {
           name: 'festival',
           category: TemplateCategory.MARKETING,
           language: 'en',
           status: TemplateStatus.APPROVED,
-          createdByUserId: '00000000-0000-0000-0000-000000000000',
+          createdByUserId: systemUser.id,
           versions: {
             create: {
               versionNumber: 1,
@@ -324,57 +332,48 @@ export class AutomationService {
     }
 
     const currentYear = getISTYear();
-    let enqueued = 0;
-
-    for (const client of clients) {
-      const runToken = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
-      const idempotencyKey = crypto
+    const runToken = Date.now().toString(36);
+    const prepared = clients.map((client) => ({
+      client,
+      idempotencyKey: crypto
         .createHash('sha256')
         .update(`FESTIVAL:${todayMMDD}:${client.id}:${currentYear}:${runToken}`)
-        .digest('hex');
+        .digest('hex'),
+    }));
 
-      try {
-        await this.prisma.messageLog.create({
-          data: {
-            clientId: client.id,
-            templateId: template.id,
-            templateCategory: template.category,
-            idempotencyKey,
-            deliveryStatus: DeliveryStatus.QUEUED,
-            variableValues: { '1': client.full_name },
-            pricingRateInr: 0.7854,
-          },
-        });
+    let enqueued = 0;
+    if (prepared.length > 0) {
+      await this.prisma.messageLog.createMany({
+        data: prepared.map(({ client, idempotencyKey }) => ({
+          clientId: client.id,
+          templateId: template.id,
+          templateCategory: template.category,
+          idempotencyKey,
+          deliveryStatus: DeliveryStatus.QUEUED,
+          variableValues: { '1': client.full_name },
+          pricingRateInr: 0.7854,
+        })),
+        skipDuplicates: true,
+      });
 
-        if (this.campaignQueue) {
-          await this.campaignQueue.add(
-            'send-message',
-            {
-              clientId: client.id,
-              phone: client.whatsapp_number,
-              clientName: client.full_name,
-              templateId: template.id,
-              idempotencyKey,
-            },
-            { jobId: idempotencyKey, attempts: 5 },
-          );
-        } else if (this.metaAdapter) {
-          await this.metaAdapter.sendMessage({
-            to: client.whatsapp_number,
-            templateName: template.name,
-            languageCode: template.language || 'hi',
-            components: [
-              {
-                type: 'body',
-                parameters: [{ type: 'text', text: client.full_name }],
+      if (this.campaignQueue) {
+        const CHUNK_SIZE = 500;
+        for (let i = 0; i < prepared.length; i += CHUNK_SIZE) {
+          const chunk = prepared.slice(i, i + CHUNK_SIZE);
+          await this.campaignQueue.addBulk(
+            chunk.map(({ client, idempotencyKey }) => ({
+              name: 'send-message',
+              data: {
+                clientId: client.id,
+                phone: client.whatsapp_number,
+                clientName: client.full_name,
+                templateId: template.id,
+                idempotencyKey,
               },
-            ],
-          });
-        }
-        enqueued++;
-      } catch (err: any) {
-        if (err.code !== 'P2002') {
-          this.logger.warn(`Could not dispatch festival greeting to ${client.id}: ${err.message}`);
+              opts: { jobId: idempotencyKey, attempts: 5 },
+            })),
+          );
+          enqueued += chunk.length;
         }
       }
     }

@@ -353,6 +353,57 @@ export const CustomMessagesPage: React.FC = () => {
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let lastEventAt = Date.now();
     let hasConnectedOnce = false;
+    const pendingSidebarUpdates = new Map<
+      string,
+      { m: ClientMessageItem; incrementUnread: boolean }
+    >();
+    let sidebarFlushTimer: ReturnType<typeof setTimeout> | null = null;
+    let sidebarRefetchTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const flushSidebarUpdates = () => {
+      sidebarFlushTimer = null;
+      if (pendingSidebarUpdates.size === 0) return;
+      const batch = new Map(pendingSidebarUpdates);
+      pendingSidebarUpdates.clear();
+
+      let needsServerRefetch = false;
+      queryClient.setQueryData<{ data: ClientChatItem[]; total: number; hasMore: boolean }>(
+        chatListKey,
+        (old) => {
+          if (!old) return old;
+          const remaining = [...old.data];
+          const promoted: ClientChatItem[] = [];
+          for (const [cid, { m, incrementUnread }] of batch.entries()) {
+            const idx = remaining.findIndex((c) => c.id === cid);
+            if (idx === -1) {
+              needsServerRefetch = true;
+              continue;
+            }
+            const [target] = remaining.splice(idx, 1);
+            promoted.push({
+              ...target,
+              lastMessage: m.body || (m.filename ? `📎 ${m.filename}` : '📎 Media'),
+              lastMessageAt: m.timestamp,
+              lastMessageDirection: m.direction,
+              lastMessageStatus: m.status,
+              unreadCount: incrementUnread ? (target.unreadCount || 0) + 1 : target.unreadCount || 0,
+            });
+          }
+          promoted.sort(
+            (a, b) =>
+              new Date(b.lastMessageAt || 0).getTime() - new Date(a.lastMessageAt || 0).getTime(),
+          );
+          return { ...old, data: [...promoted, ...remaining] };
+        },
+      );
+
+      if (needsServerRefetch && !sidebarRefetchTimer) {
+        sidebarRefetchTimer = setTimeout(() => {
+          sidebarRefetchTimer = null;
+          void refetchChats();
+        }, 1200);
+      }
+    };
 
     const connect = () => {
       if (closed) return;
@@ -438,30 +489,48 @@ export const CustomMessagesPage: React.FC = () => {
             requestAnimationFrame(() => scrollToBottom('smooth'));
           }
 
-          queryClient.setQueryData<{ data: ClientChatItem[]; total: number; hasMore: boolean }>(
-            chatListKey,
-            (old) => {
-              if (!old) return old;
-              const idx = old.data.findIndex((c) => c.id === evt.clientId);
-              if (idx === -1) return old;
-              const target = old.data[idx];
-              const updated: ClientChatItem = {
-                ...target,
-                lastMessage: m.body || (m.filename ? `📎 ${m.filename}` : '📎 Media'),
-                lastMessageAt: m.timestamp,
-                lastMessageDirection: m.direction,
-                lastMessageStatus: m.status,
-                unreadCount:
-                  m.direction === 'inbound' && evt.clientId !== activeId
-                    ? (target.unreadCount || 0) + 1
-                    : target.unreadCount || 0,
-              };
-              return {
-                ...old,
-                data: [updated, ...old.data.filter((_, i) => i !== idx)],
-              };
-            },
-          );
+          if (m.type === 'campaign') {
+            pendingSidebarUpdates.set(evt.clientId, {
+              m,
+              incrementUnread: m.direction === 'inbound' && evt.clientId !== activeId,
+            });
+            if (!sidebarFlushTimer) {
+              sidebarFlushTimer = setTimeout(flushSidebarUpdates, 250);
+            }
+          } else {
+            queryClient.setQueryData<{ data: ClientChatItem[]; total: number; hasMore: boolean }>(
+              chatListKey,
+              (old) => {
+                if (!old) return old;
+                const idx = old.data.findIndex((c) => c.id === evt.clientId);
+                if (idx === -1) {
+                  if (!sidebarRefetchTimer) {
+                    sidebarRefetchTimer = setTimeout(() => {
+                      sidebarRefetchTimer = null;
+                      void refetchChats();
+                    }, 500);
+                  }
+                  return old;
+                }
+                const target = old.data[idx];
+                const updated: ClientChatItem = {
+                  ...target,
+                  lastMessage: m.body || (m.filename ? `📎 ${m.filename}` : '📎 Media'),
+                  lastMessageAt: m.timestamp,
+                  lastMessageDirection: m.direction,
+                  lastMessageStatus: m.status,
+                  unreadCount:
+                    m.direction === 'inbound' && evt.clientId !== activeId
+                      ? (target.unreadCount || 0) + 1
+                      : target.unreadCount || 0,
+                };
+                return {
+                  ...old,
+                  data: [updated, ...old.data.filter((_, i) => i !== idx)],
+                };
+              },
+            );
+          }
         } else if (evt.type === 'message:status' && evt.clientId && evt.status) {
           const patchMsg = evt.message as Partial<ClientMessageItem> | undefined;
           queryClient.setQueryData<MessagesPayload>(['messages', evt.clientId], (old) => {
@@ -557,6 +626,8 @@ export const CustomMessagesPage: React.FC = () => {
       clearInterval(watchdog);
       document.removeEventListener('visibilitychange', handleVisibility);
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (sidebarFlushTimer) clearTimeout(sidebarFlushTimer);
+      if (sidebarRefetchTimer) clearTimeout(sidebarRefetchTimer);
       es?.close();
     };
   }, [accessToken, queryClient, chatListKey, isNearBottom, scrollToBottom, refetchChats, refetchMessages]);
