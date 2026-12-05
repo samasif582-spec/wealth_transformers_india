@@ -577,36 +577,56 @@ export function useEmulatorState() {
 
   useEffect(() => {
     let cancelled = false;
-
-    emulatorApi
-      .getState()
-      .then((initial) => {
-        if (!cancelled) {
-          setState(initial);
-          setLoading(false);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Failed to connect to emulator backend');
-          setLoading(false);
-        }
-      });
-
     let ws: WebSocket | null = null;
+    let lastFrameAt = Date.now();
+    let wsLive = false;
+
+    const refreshState = () => {
+      emulatorApi
+        .getState()
+        .then((initial) => {
+          if (!cancelled) {
+            setState(initial);
+            setLoading(false);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setError(err instanceof Error ? err.message : 'Failed to connect to emulator backend');
+            setLoading(false);
+          }
+        });
+    };
+
+    refreshState();
 
     const connect = () => {
       if (cancelled) return;
+      if (reconnectTimer.current) {
+        clearTimeout(reconnectTimer.current);
+        reconnectTimer.current = null;
+      }
+      if (ws) {
+        ws.close();
+        ws = null;
+      }
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      const instance = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      ws = instance;
 
-      ws.onopen = () => {
-        if (!cancelled) setWsConnected(true);
+      instance.onopen = () => {
+        if (!cancelled) {
+          wsLive = true;
+          lastFrameAt = Date.now();
+          setWsConnected(true);
+        }
       };
 
-      ws.onmessage = (ev) => {
+      instance.onmessage = (ev) => {
+        lastFrameAt = Date.now();
         try {
-          const parsed = JSON.parse(ev.data) as ServerWsEvent;
+          const parsed = JSON.parse(ev.data) as ServerWsEvent & { type: string };
+          if (parsed.type === 'ping') return;
           if (!cancelled) {
             setState((prev) => applyWsEvent(prev, parsed));
             setLoading(false);
@@ -616,22 +636,50 @@ export function useEmulatorState() {
         }
       };
 
-      ws.onclose = () => {
+      instance.onclose = () => {
+        wsLive = false;
+        if (ws === instance) ws = null;
         if (!cancelled) {
           setWsConnected(false);
-          reconnectTimer.current = setTimeout(connect, 1800);
+          if (!reconnectTimer.current) {
+            reconnectTimer.current = setTimeout(connect, 1800);
+          }
         }
       };
 
-      ws.onerror = () => {
-        ws?.close();
+      instance.onerror = () => {
+        instance.close();
       };
     };
 
     connect();
 
+    // 40s WS heartbeat watchdog + 5s fallback poll when disconnected (visible tab only)
+    const watchdog = setInterval(() => {
+      if (cancelled || document.hidden) return;
+      if (wsLive && Date.now() - lastFrameAt > 40_000) {
+        wsLive = false;
+        setWsConnected(false);
+        connect();
+      } else if (!wsLive) {
+        refreshState();
+      }
+    }, 5_000);
+
+    const handleVisibility = () => {
+      if (!document.hidden && !cancelled) {
+        refreshState();
+        if (!wsLive) {
+          connect();
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
       cancelled = true;
+      clearInterval(watchdog);
+      document.removeEventListener('visibilitychange', handleVisibility);
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
       ws?.close();
     };

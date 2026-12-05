@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Observable, Subject, interval, merge } from 'rxjs';
-import { map } from 'rxjs/operators';
+import { map, startWith } from 'rxjs/operators';
 
 export interface ChatRealtimeEvent {
   type: 'message:new' | 'message:status' | 'chat:updated' | 'consent:updated' | 'ping';
@@ -21,7 +21,8 @@ export class ChatEventsService {
   }
 
   stream(): Observable<{ data: ChatRealtimeEvent }> {
-    const heartbeat$ = interval(25_000).pipe(
+    const heartbeat$ = interval(20_000).pipe(
+      startWith(-1),
       map(() => ({ data: { type: 'ping' as const } })),
     );
     const events$ = this.subject.asObservable().pipe(map((data) => ({ data })));

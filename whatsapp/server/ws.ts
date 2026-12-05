@@ -17,7 +17,33 @@ export function attachWebSocketServer(httpServer: http.Server, engine: EmulatorE
 
   engine.subscribe(broadcast);
 
+  const heartbeatInterval = setInterval(() => {
+    const pingFrame = JSON.stringify({ type: 'ping' });
+    for (const client of wss.clients) {
+      const sock = client as WebSocket & { isAlive?: boolean };
+      if (sock.isAlive === false) {
+        sock.terminate();
+        continue;
+      }
+      sock.isAlive = false;
+      if (sock.readyState === WebSocket.OPEN) {
+        sock.ping();
+        sock.send(pingFrame);
+      }
+    }
+  }, 25_000);
+
+  wss.on('close', () => {
+    clearInterval(heartbeatInterval);
+  });
+
   wss.on('connection', (socket) => {
+    const sock = socket as WebSocket & { isAlive?: boolean };
+    sock.isAlive = true;
+    sock.on('pong', () => {
+      sock.isAlive = true;
+    });
+
     // Send full state snapshot on connect
     const syncEvent: ServerWsEvent = { type: 'state:sync', payload: engine.getState() };
     socket.send(JSON.stringify(syncEvent));

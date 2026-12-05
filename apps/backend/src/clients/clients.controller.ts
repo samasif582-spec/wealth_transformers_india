@@ -51,7 +51,10 @@ export class ClientsController {
 
   @Sse('events')
   @Roles(UserRole.Super_Admin, UserRole.Admin)
-  streamChatEvents() {
+  streamChatEvents(@Res({ passthrough: true }) res: Response) {
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Connection', 'keep-alive');
     return this.chatEvents.stream();
   }
 

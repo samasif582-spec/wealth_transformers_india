@@ -168,6 +168,7 @@ export const CustomMessagesPage: React.FC = () => {
   const chatEndRef = useRef<HTMLDivElement>(null);
   const selectedClientRef = useRef<ClientChatItem | null>(null);
   selectedClientRef.current = selectedClient;
+  const accessToken = useAuthStore((s) => s.accessToken);
   const prependAnchorRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
   const sseConnectedRef = useRef(false);
 
@@ -329,23 +330,74 @@ export const CustomMessagesPage: React.FC = () => {
     }
   }, [activeClientId, scrollToBottom]);
 
-  // Real-time SSE patching React Query cache directly
+  // Sync selectedClient consent if chatListData updates via catch-up poll
   useEffect(() => {
-    const token = useAuthStore.getState().accessToken;
-    const base = apiClient.defaults.baseURL || '';
-    if (!token || !base) return;
+    if (!selectedClient || !chatListData?.data) return;
+    const fresh = chatListData.data.find((c) => c.id === selectedClient.id);
+    if (fresh && fresh.communicationConsent !== selectedClient.communicationConsent) {
+      setSelectedClient((prev) =>
+        prev && prev.id === fresh.id
+          ? { ...prev, communicationConsent: fresh.communicationConsent }
+          : prev,
+      );
+    }
+  }, [chatListData, selectedClient]);
 
-    const es = new EventSource(`${base}/clients/events?token=${encodeURIComponent(token)}`);
-    es.onopen = () => {
-      sseConnectedRef.current = true;
-    };
-    es.onerror = () => {
-      sseConnectedRef.current = false;
-    };
-    es.onmessage = (ev) => {
-      try {
-        const evt = JSON.parse(ev.data);
-        if (evt.type === 'ping') return;
+  // Real-time SSE patching React Query cache directly (reactive to accessToken refresh + watchdog)
+  useEffect(() => {
+    const base = apiClient.defaults.baseURL || '';
+    if (!accessToken || !base) return;
+
+    let closed = false;
+    let es: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastEventAt = Date.now();
+    let hasConnectedOnce = false;
+
+    const connect = () => {
+      if (closed) return;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (es) {
+        es.close();
+        es = null;
+      }
+
+      const instance = new EventSource(`${base}/clients/events?token=${encodeURIComponent(accessToken)}`);
+      es = instance;
+
+      instance.onopen = () => {
+        if (closed) return;
+        sseConnectedRef.current = true;
+        lastEventAt = Date.now();
+        if (hasConnectedOnce) {
+          void refetchChats();
+          if (selectedClientRef.current?.id) {
+            void refetchMessages();
+          }
+        }
+        hasConnectedOnce = true;
+      };
+
+      instance.onerror = () => {
+        sseConnectedRef.current = false;
+        instance.close();
+        if (es === instance) es = null;
+        if (!closed && !reconnectTimer) {
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connect();
+          }, 3000);
+        }
+      };
+
+      instance.onmessage = (ev) => {
+        lastEventAt = Date.now();
+        try {
+          const evt = JSON.parse(ev.data);
+          if (evt.type === 'ping') return;
 
         if (evt.type === 'message:new' && evt.message && evt.clientId) {
           const m = evt.message as ClientMessageItem;
@@ -472,24 +524,54 @@ export const CustomMessagesPage: React.FC = () => {
       } catch {
         // ignore malformed SSE frame
       }
+      };
     };
+
+    connect();
+
+    // 35s SSE watchdog (only when tab is visible)
+    const watchdog = setInterval(() => {
+      if (!closed && !document.hidden && Date.now() - lastEventAt > 35_000) {
+        sseConnectedRef.current = false;
+        connect();
+      }
+    }, 10_000);
+
+    // Catch-up sync when tab returns to focus
+    const handleVisibility = () => {
+      if (!document.hidden && !closed) {
+        void refetchChats();
+        if (selectedClientRef.current?.id) {
+          void refetchMessages();
+        }
+        if (!sseConnectedRef.current) {
+          connect();
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
+      closed = true;
       sseConnectedRef.current = false;
-      es.close();
+      clearInterval(watchdog);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      es?.close();
     };
-  }, [queryClient, chatListKey, isNearBottom, scrollToBottom]);
+  }, [accessToken, queryClient, chatListKey, isNearBottom, scrollToBottom, refetchChats, refetchMessages]);
 
-  // Fallback poll only when SSE is disconnected
+  // Fast 5s fallback poll when SSE is disconnected (tab visible only)
   useEffect(() => {
     if (!activeClientId) return;
     const interval = setInterval(() => {
       if (!document.hidden && !sseConnectedRef.current) {
         void refetchMessages();
+        void refetchChats();
       }
-    }, 30_000);
+    }, 5_000);
     return () => clearInterval(interval);
-  }, [activeClientId, refetchMessages]);
+  }, [activeClientId, refetchMessages, refetchChats]);
 
   const loadOlderMessages = async () => {
     if (!activeClientId || messages.length === 0 || loadingOlder) return;

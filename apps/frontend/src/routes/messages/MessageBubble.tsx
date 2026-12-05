@@ -9,6 +9,19 @@ import {
   ExternalLink,
   RotateCcw,
 } from 'lucide-react';
+import { apiClient } from '../../lib/api-client';
+
+function resolveMediaUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('blob:') || url.startsWith('data:')) {
+    return url;
+  }
+  if (url.startsWith('/api/')) {
+    const base = (apiClient.defaults.baseURL || '').replace(/\/api\/v1\/?$/, '');
+    return base ? `${base}${url}` : url;
+  }
+  return url;
+}
 
 export interface ClientMessageItem {
   id: string;
@@ -94,11 +107,11 @@ export const MessageBubble = React.memo<MessageBubbleProps>(
           {m.mediaUrl && m.mediaType === 'image' && (
             <button
               type="button"
-              onClick={() => onLightbox(m.mediaUrl!)}
+              onClick={() => onLightbox(resolveMediaUrl(m.mediaUrl)!)}
               className="block mb-1.5 rounded-xl overflow-hidden cursor-pointer hover:opacity-95 transition-opacity bg-black/5 dark:bg-white/5 min-h-[120px]"
             >
               <img
-                src={m.mediaUrl}
+                src={resolveMediaUrl(m.mediaUrl)}
                 alt="Attachment"
                 loading="lazy"
                 className="max-h-64 min-h-[120px] rounded-xl object-cover"
@@ -108,7 +121,7 @@ export const MessageBubble = React.memo<MessageBubbleProps>(
 
           {m.mediaUrl && m.mediaType === 'document' && (
             <a
-              href={m.mediaUrl}
+              href={resolveMediaUrl(m.mediaUrl)}
               target="_blank"
               rel="noopener noreferrer"
               className="flex items-center gap-2 p-2.5 mb-1.5 rounded-xl bg-black/5 dark:bg-black/20 hover:bg-black/10 transition-colors"
