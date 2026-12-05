@@ -28,7 +28,13 @@ export class StateStore {
     autoReadMs: 200,
     dropWebhooks: false,
     webhookUrl: process.env.SUT_WEBHOOK_URL || 'http://localhost:3000/api/v1/webhooks/meta',
-    webhookSecret: process.env.META_APP_SECRET || 'dev_meta_app_secret_32_chars_long!!',
+    webhookSecret: (() => {
+      const secret = (process.env.META_APP_SECRET || '').trim();
+      if (!secret && process.env.NODE_ENV === 'production') {
+        throw new Error('META_APP_SECRET environment variable is required in production');
+      }
+      return secret;
+    })(),
     rules: [
       {
         suffix: '99',

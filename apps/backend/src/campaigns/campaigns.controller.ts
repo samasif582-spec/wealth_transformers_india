@@ -21,6 +21,7 @@ import { JwtPayload } from '../auth/auth.service';
 import { CampaignsService } from './campaigns.service';
 import { CampaignArchiveService } from './campaign-archive.service';
 import { CreateCampaignDto } from './dto/create-campaign.dto';
+import { QueryCampaignsDto } from './dto/query-campaigns.dto';
 
 @Controller('campaigns')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -33,14 +34,8 @@ export class CampaignsController {
   @Get()
   @Roles(UserRole.Super_Admin, UserRole.Admin)
   @HttpCode(HttpStatus.OK)
-  findAll(
-    @Query('page') page?: number,
-    @Query('limit') limit?: number,
-    @Query('status') status?: CampaignStatus,
-    @Query('type') type?: CampaignType,
-    @Query('search') search?: string,
-  ) {
-    return this.campaignsService.findAll({ page, limit, status, type, search });
+  findAll(@Query() query: QueryCampaignsDto) {
+    return this.campaignsService.findAll(query);
   }
 
   @Get('queue/status')
@@ -106,6 +101,19 @@ export class CampaignsController {
   @HttpCode(HttpStatus.OK)
   findOne(@Param('id', ParseUUIDPipe) id: string) {
     return this.campaignsService.findOne(id);
+  }
+
+  @Get(':id/logs')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  getLogs(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('page') page?: number,
+    @Query('limit') limit?: number,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.campaignsService.getCampaignLogs(id, { page, limit, status, search });
   }
 
   @Post()

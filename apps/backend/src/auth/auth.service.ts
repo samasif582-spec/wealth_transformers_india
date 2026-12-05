@@ -10,16 +10,20 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { UserRole, AccountStatus, AuditActionType } from '@prisma/client';
-import * as bcrypt from 'bcrypt';
 import * as speakeasy from 'speakeasy';
 import * as qrcode from 'qrcode';
 import { v4 as uuidv4 } from 'uuid';
 import {
-  BCRYPT_SALT_ROUNDS,
   LOCKOUT_MAX_ATTEMPTS,
   LOCKOUT_TTL_SECONDS,
   SESSION_INACTIVITY_MAX_SECONDS,
 } from './auth.constants';
+import {
+  hashPassword,
+  hashRefreshToken,
+  verifyPassword,
+  verifyRefreshTokenHash,
+} from '../crypto/password-hash';
 import { LoginDto } from './dto/login.dto';
 
 export interface TokenPair {
@@ -123,10 +127,11 @@ export class AuthService {
       throw new UnauthorizedException('Account is inactive.');
     }
 
-    const isPasswordValid = await bcrypt.compare(
+    const passwordCheck = await verifyPassword(
       loginDto.password,
       user.passwordHash,
     );
+    const isPasswordValid = passwordCheck.valid;
 
     if (!isPasswordValid) {
       const attempts = await this.redis.incrementLockout(
@@ -174,6 +179,15 @@ export class AuthService {
       }
 
       throw new UnauthorizedException('Invalid email or password');
+    }
+
+    // Transparently upgrade legacy bcrypt / outdated Argon2id hashes to current Argon2id profile
+    if (passwordCheck.needsRehash) {
+      const upgradedHash = await hashPassword(loginDto.password);
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: { passwordHash: upgradedHash },
+      });
     }
 
     // Password valid; verify TOTP if enabled
@@ -250,11 +264,8 @@ export class AuthService {
 
     const tokens = this.issueTokenPair(user.id, user.role);
 
-    // Hash refresh token into DB for rotation detection
-    const refreshTokenHash = await bcrypt.hash(
-      tokens.refreshToken,
-      BCRYPT_SALT_ROUNDS,
-    );
+    // Hash refresh token into DB with SHA-256 for rotation detection
+    const refreshTokenHash = hashRefreshToken(tokens.refreshToken);
     await this.prisma.user.update({
       where: { id: user.id },
       data: { refreshTokenHash },
@@ -304,8 +315,8 @@ export class AuthService {
       throw new UnauthorizedException('Invalid refresh session');
     }
 
-    // Verify token hash match
-    const isMatch = await bcrypt.compare(
+    // Verify token hash match (SHA-256 constant-time, with legacy bcrypt grace fallback)
+    const isMatch = await verifyRefreshTokenHash(
       refreshTokenStr,
       user.refreshTokenHash,
     );
@@ -327,11 +338,8 @@ export class AuthService {
     // Issue rotated token pair
     const newTokens = this.issueTokenPair(user.id, user.role);
 
-    // Hash and store new refresh token in DB
-    const newHash = await bcrypt.hash(
-      newTokens.refreshToken,
-      BCRYPT_SALT_ROUNDS,
-    );
+    // Hash and store new refresh token in DB with SHA-256
+    const newHash = hashRefreshToken(newTokens.refreshToken);
     await this.prisma.user.update({
       where: { id: user.id },
       data: {

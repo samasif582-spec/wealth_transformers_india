@@ -11,7 +11,15 @@ import { Request } from 'express';
 
 @Injectable()
 export class InternalApiKeyGuard implements CanActivate {
-  constructor(private readonly config: ConfigService) {}
+  private readonly expectedSecret: string;
+
+  constructor(private readonly config: ConfigService) {
+    const secret = (this.config.get<string>('INTERNAL_API_SECRET') || process.env['INTERNAL_API_SECRET'] || '').trim();
+    if (!secret) {
+      throw new Error('INTERNAL_API_SECRET environment variable is required (fail-closed)');
+    }
+    this.expectedSecret = secret;
+  }
 
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest<Request>();
@@ -21,13 +29,10 @@ export class InternalApiKeyGuard implements CanActivate {
       throw new UnauthorizedException('Missing X-Internal-Api-Key header');
     }
 
-    const expectedSecret =
-      this.config.get<string>('INTERNAL_API_SECRET') || 'e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6';
+    const providedHash = crypto.createHash('sha256').update(providedKey, 'utf8').digest();
+    const expectedHash = crypto.createHash('sha256').update(this.expectedSecret, 'utf8').digest();
 
-    const providedBuf = Buffer.from(providedKey, 'utf8');
-    const expectedBuf = Buffer.from(expectedSecret, 'utf8');
-
-    if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+    if (!crypto.timingSafeEqual(providedHash, expectedHash)) {
       throw new ForbiddenException('Forbidden: Invalid internal API key');
     }
 

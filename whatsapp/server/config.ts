@@ -118,12 +118,18 @@ export function loadEnvConfig(): EmulatorEnvConfig {
   const mediaDir = path.resolve(path.dirname(dataFile), 'media');
   const seedFileRaw = (process.env.EMULATOR_CLIENT_SEED_FILE || '').trim();
 
+  const webhookUrl = (process.env.EMULATOR_WEBHOOK_URL || '').trim();
+  const webhookSecret = (process.env.EMULATOR_WEBHOOK_SECRET || '').trim();
+  if (process.env.NODE_ENV === 'production' && webhookUrl && !webhookSecret) {
+    throw new Error('EMULATOR_WEBHOOK_SECRET environment variable is required when EMULATOR_WEBHOOK_URL is set in production');
+  }
+
   return {
     port: parseNumber(process.env.PORT, 4020),
     variant,
     apiKey: (process.env.EMULATOR_API_KEY || '').trim(),
-    webhookUrl: (process.env.EMULATOR_WEBHOOK_URL || '').trim(),
-    webhookSecret: (process.env.EMULATOR_WEBHOOK_SECRET || 'wa-sim-webhook-secret').trim(),
+    webhookUrl,
+    webhookSecret,
     dataFile,
     mediaDir,
     selfName: (process.env.EMULATOR_SELF_NAME || 'WhatsApp Business').trim(),

@@ -94,6 +94,7 @@ export const ClientsPage: React.FC = () => {
 
   useEffect(() => {
     setPage(1);
+    setSelectedIds([]);
   }, [debouncedSearch, categoryFilter, consentFilter]);
 
   const isDefaultView = page === 1 && !debouncedSearch && categoryFilter === 'ALL' && consentFilter === 'ALL';
@@ -414,6 +415,7 @@ export const ClientsPage: React.FC = () => {
               { value: 'HNI', label: 'HNI' },
               { value: 'RETAIL', label: 'Retail' },
               { value: 'CORPORATE', label: 'Corporate' },
+              { value: 'PROSPECT', label: 'Prospect' },
             ]}
           />
           <SegmentedControl
@@ -425,6 +427,7 @@ export const ClientsPage: React.FC = () => {
               { value: 'ALL', label: 'All Consents' },
               { value: 'OPTED_IN', label: 'Opted-In' },
               { value: 'OPTED_OUT', label: 'Opted-Out' },
+              { value: 'PENDING', label: 'Pending' },
             ]}
           />
         </div>

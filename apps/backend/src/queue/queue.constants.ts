@@ -27,18 +27,15 @@ export const DEFAULT_JOB_OPTIONS: DefaultJobOptions = {
 };
 
 export function getRedisConnection(config: ConfigService): ConnectionOptions {
+  const isProd = config.get<string>('NODE_ENV') === 'production';
   const redisUrl = config.get<string>('REDIS_URL', 'redis://localhost:6379');
+  let url: URL;
   try {
-    const url = new URL(redisUrl);
-    return {
-      host: url.hostname,
-      port: parseInt(url.port || '6379', 10),
-      password: url.password || config.get<string>('REDIS_PASSWORD'),
-      tls: url.protocol === 'rediss:' ? {} : undefined,
-      maxRetriesPerRequest: null,
-      enableReadyCheck: false,
-    };
+    url = new URL(redisUrl);
   } catch {
+    if (isProd) {
+      throw new Error('Invalid or missing REDIS_URL in production (fail-closed)');
+    }
     return {
       host: 'localhost',
       port: 6379,
@@ -46,4 +43,17 @@ export function getRedisConnection(config: ConfigService): ConnectionOptions {
       enableReadyCheck: false,
     };
   }
+
+  if (isProd && url.protocol !== 'rediss:') {
+    throw new Error('REDIS_URL must use rediss:// (TLS) in production (fail-closed)');
+  }
+
+  return {
+    host: url.hostname,
+    port: parseInt(url.port || '6379', 10),
+    password: url.password || config.get<string>('REDIS_PASSWORD'),
+    tls: url.protocol === 'rediss:' ? { rejectUnauthorized: true } : undefined,
+    maxRetriesPerRequest: null,
+    enableReadyCheck: false,
+  };
 }

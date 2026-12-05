@@ -4,7 +4,7 @@ import { UsersService } from '../users.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../redis/redis.service';
 import { UserRole, AccountStatus, AuditActionType } from '@prisma/client';
-import * as bcrypt from 'bcrypt';
+import * as argon2 from 'argon2';
 
 describe('UsersService', () => {
   let service: UsersService;
@@ -63,7 +63,7 @@ describe('UsersService', () => {
   });
 
   describe('create', () => {
-    it('should create user with bcrypt cost factor 12 password hash', async () => {
+    it('should create user with Argon2id password hash', async () => {
       prisma.user.findFirst.mockResolvedValue(null);
       prisma.user.create.mockResolvedValue(mockUser);
 
@@ -86,9 +86,10 @@ describe('UsersService', () => {
         }),
       );
 
-      // Verify bcrypt salt cost factor is 12 ($2b$12$...)
+      // Verify Argon2id hash ($argon2id$v=19$m=65536,t=3,p=4$...)
       const createdCall = prisma.user.create.mock.calls[0][0];
-      expect(createdCall.data.passwordHash).toMatch(/^\$2[aby]\$12\$/);
+      expect(createdCall.data.passwordHash).toMatch(/^\$argon2id\$/);
+      expect(await argon2.verify(createdCall.data.passwordHash, 'Password@123')).toBe(true);
 
       expect(prisma.auditLog.create).toHaveBeenCalledWith(
         expect.objectContaining({

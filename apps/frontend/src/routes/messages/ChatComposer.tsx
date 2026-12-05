@@ -1,7 +1,22 @@
 import React, { useState, useRef } from 'react';
-import { Send, Sparkles, Paperclip, FileText, X, Zap } from 'lucide-react';
+import { Send, Sparkles, Paperclip, FileText, X, Zap, Smile } from 'lucide-react';
 import { toast } from '../../components/ui/useToast';
 import { compressImageIfNeeded } from './chat-cache';
+
+const EMOJI_CATEGORIES = [
+  {
+    label: 'Smileys',
+    emojis: ['😀', '😃', '😄', '😊', '🙂', '😉', '😍', '🤩', '🥳', '🤗', '🤔', '😌', '🙏', '🤝', '👍', '👏'],
+  },
+  {
+    label: 'Celebration',
+    emojis: ['🎉', '🎊', '🎂', '🎁', '🎈', '🪔', '✨', '🌟', '🚀', '💐', '🌸', '🏆', '❤️', '🧡', '💚', '💙'],
+  },
+  {
+    label: 'Business & Finance',
+    emojis: ['💰', '💵', '📈', '📊', '💼', '🏦', '📄', '📑', '✅', '☑️', '⚡', '🔔', '📞', '📩', '🔒', '🛡️'],
+  },
+];
 
 const QUICK_REPLIES = [
   {
@@ -42,9 +57,29 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
     const isOptedOut = communicationConsent === 'OPTED_OUT';
     const [draft, setDraft] = useState('');
     const [showQuickReplies, setShowQuickReplies] = useState(false);
+    const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+    const [emojiTab, setEmojiTab] = useState(0);
     const [pendingAttachment, setPendingAttachment] = useState<PendingAttachment | null>(null);
     const [preparingMedia, setPreparingMedia] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const textInputRef = useRef<HTMLInputElement>(null);
+
+    const insertEmoji = (emoji: string) => {
+      const input = textInputRef.current;
+      if (input && typeof input.selectionStart === 'number') {
+        const start = input.selectionStart;
+        const end = input.selectionEnd ?? start;
+        const next = draft.slice(0, start) + emoji + draft.slice(end);
+        setDraft(next);
+        requestAnimationFrame(() => {
+          input.focus();
+          const pos = start + emoji.length;
+          input.setSelectionRange(pos, pos);
+        });
+      } else {
+        setDraft((prev) => prev + emoji);
+      }
+    };
 
     const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
       const rawFile = e.target.files?.[0];
@@ -169,12 +204,56 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
           </div>
         )}
 
+        {showEmojiPicker && !isOptedOut && (
+          <div className="mx-4 mb-2 p-3 rounded-2xl apple-glass border border-black/[0.08] dark:border-white/[0.1] shadow-lg max-w-sm">
+            <div className="flex items-center justify-between gap-1 mb-2 pb-1.5 border-b border-black/[0.06] dark:border-white/[0.08]">
+              <div className="flex items-center gap-1">
+                {EMOJI_CATEGORIES.map((cat, idx) => (
+                  <button
+                    key={cat.label}
+                    type="button"
+                    onClick={() => setEmojiTab(idx)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors cursor-pointer ${
+                      emojiTab === idx
+                        ? 'bg-[#00A884] text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEmojiPicker(false)}
+                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                title="Close Emoji Picker"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-8 gap-1">
+              {EMOJI_CATEGORIES[emojiTab].emojis.map((em) => (
+                <button
+                  key={em}
+                  type="button"
+                  onClick={() => insertEmoji(em)}
+                  className="h-8 w-8 flex items-center justify-center rounded-lg text-lg hover:bg-black/[0.06] dark:hover:bg-white/[0.1] active:scale-90 transition-all cursor-pointer"
+                >
+                  {em}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <form
           onSubmit={(e) => {
             if (isOptedOut) {
               e.preventDefault();
               return;
             }
+            setShowEmojiPicker(false);
             handleSubmit(e);
           }}
           className="px-4 py-3 apple-glass border-t border-black/[0.06] dark:border-white/[0.08] flex items-center gap-2"
@@ -182,7 +261,26 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
           <button
             type="button"
             disabled={isOptedOut}
-            onClick={() => setShowQuickReplies((v) => !v)}
+            onClick={() => {
+              setShowEmojiPicker((v) => !v);
+              setShowQuickReplies(false);
+            }}
+            className={`p-2 rounded-full transition-all active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              showEmojiPicker
+                ? 'bg-[#00A884] text-white'
+                : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.08] text-slate-500 dark:text-slate-300'
+            }`}
+            title="Emojis"
+          >
+            <Smile className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            disabled={isOptedOut}
+            onClick={() => {
+              setShowQuickReplies((v) => !v);
+              setShowEmojiPicker(false);
+            }}
             className={`p-2 rounded-full transition-all active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
               showQuickReplies
                 ? 'bg-[#0071E3] text-white'
@@ -211,6 +309,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
             <Paperclip className={`w-4 h-4 ${preparingMedia ? 'animate-pulse text-[#00A884]' : ''}`} />
           </button>
           <input
+            ref={textInputRef}
             type="text"
             disabled={isOptedOut}
             value={draft}

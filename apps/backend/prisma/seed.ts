@@ -11,7 +11,7 @@ import {
   CampaignType,
   CampaignStatus,
 } from '@prisma/client';
-import * as bcrypt from 'bcrypt';
+import { hashPassword } from '../src/crypto/password-hash';
 
 const prisma = new PrismaClient();
 
@@ -49,7 +49,7 @@ async function main(): Promise<void> {
   // 1. Seed 5 Standard Role Accounts
   const seededUserMap: Record<string, string> = {};
   for (const u of SEED_USERS) {
-    const passwordHash = await bcrypt.hash(u.password, 12);
+    const passwordHash = await hashPassword(u.password);
 
     const user = await prisma.user.upsert({
       where: { email: u.email },

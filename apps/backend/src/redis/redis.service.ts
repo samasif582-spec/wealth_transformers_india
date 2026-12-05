@@ -8,17 +8,29 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   private client: Redis;
 
   constructor(private readonly config: ConfigService) {
+    const isProd = this.config.get<string>('NODE_ENV') === 'production';
     const redisUrl = this.config.get<string>('REDIS_URL');
-    const redisPassword = this.config.get<string>('REDIS_PASSWORD', 'redis_password123');
+    const redisPassword = this.config.get<string>('REDIS_PASSWORD');
 
     if (redisUrl) {
+      const parsed = new URL(redisUrl);
+      if (isProd && parsed.protocol !== 'rediss:') {
+        throw new Error('REDIS_URL must use rediss:// (TLS) in production (fail-closed)');
+      }
       this.client = new Redis(redisUrl, {
+        ...(parsed.protocol === 'rediss:' ? { tls: { rejectUnauthorized: true } } : {}),
         lazyConnect: true,
         maxRetriesPerRequest: 3,
         commandTimeout: 2000,
         connectTimeout: 3000,
       });
     } else {
+      if (isProd) {
+        throw new Error('REDIS_URL with rediss:// is required in production (fail-closed)');
+      }
+      if (!redisPassword) {
+        throw new Error('REDIS_URL or REDIS_PASSWORD environment variable is required (fail-closed)');
+      }
       this.client = new Redis({
         host: this.config.get<string>('REDIS_HOST', 'localhost'),
         port: this.config.get<number>('REDIS_PORT', 6379),

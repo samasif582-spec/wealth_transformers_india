@@ -622,7 +622,7 @@ export class EmulatorEngine {
 
   private externalizeDataUrl(url?: string): string | undefined {
     if (!url || !url.startsWith('data:image/')) return url;
-    const hash = crypto.createHash('sha1').update(url).digest('hex');
+    const hash = crypto.createHash('sha256').update(url).digest('hex');
     const cached = this.externalizedMediaCache.get(hash);
     if (cached) return cached;
 

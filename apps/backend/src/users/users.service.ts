@@ -15,8 +15,7 @@ import {
   AuditActionType,
   Prisma,
 } from '@prisma/client';
-import * as bcrypt from 'bcrypt';
-import { BCRYPT_SALT_ROUNDS } from '../auth/auth.constants';
+import { hashPassword } from '../crypto/password-hash';
 import { SanitizedUser } from '../auth/auth.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -95,7 +94,7 @@ export class UsersService implements OnModuleInit {
       }
 
       for (const u of accountsToSync) {
-        const passwordHash = await bcrypt.hash(u.password, BCRYPT_SALT_ROUNDS);
+        const passwordHash = await hashPassword(u.password);
         await this.prisma.user.upsert({
           where: { email: u.email },
           update: {
@@ -133,7 +132,7 @@ export class UsersService implements OnModuleInit {
       throw new ConflictException('Email address is already in use');
     }
 
-    const passwordHash = await bcrypt.hash(dto.password, BCRYPT_SALT_ROUNDS);
+    const passwordHash = await hashPassword(dto.password);
 
     const user = await this.prisma.user.create({
       data: {

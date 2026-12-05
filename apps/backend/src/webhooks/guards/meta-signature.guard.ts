@@ -12,8 +12,15 @@ import { Request } from 'express';
 @Injectable()
 export class MetaSignatureGuard implements CanActivate {
   private readonly logger = new Logger(MetaSignatureGuard.name);
+  private readonly appSecret: string;
 
-  constructor(private readonly config: ConfigService) {}
+  constructor(private readonly config: ConfigService) {
+    const secret = (this.config.get<string>('META_APP_SECRET') || process.env['META_APP_SECRET'] || '').trim();
+    if (!secret) {
+      throw new Error('META_APP_SECRET environment variable is required (fail-closed)');
+    }
+    this.appSecret = secret;
+  }
 
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest<Request>();
@@ -23,8 +30,6 @@ export class MetaSignatureGuard implements CanActivate {
       this.logger.warn(`Rejected webhook missing or malformed X-Hub-Signature-256 from IP ${req.ip}`);
       throw new ForbiddenException('Missing or malformed X-Hub-Signature-256 header');
     }
-
-    const appSecret = this.config.get<string>('META_APP_SECRET') || 'dev_meta_app_secret';
 
     const rawPayload = (req as any).rawBody
       ? (req as any).rawBody
@@ -36,7 +41,7 @@ export class MetaSignatureGuard implements CanActivate {
       ? rawPayload
       : Buffer.from(typeof rawPayload === 'string' ? rawPayload : JSON.stringify(rawPayload), 'utf8');
 
-    const expectedHex = crypto.createHmac('sha256', appSecret).update(payloadBuffer).digest('hex');
+    const expectedHex = crypto.createHmac('sha256', this.appSecret).update(payloadBuffer).digest('hex');
     const expectedSignature = `sha256=${expectedHex}`;
 
     const sigBuffer = Buffer.from(signature, 'utf8');

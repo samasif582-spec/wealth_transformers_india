@@ -1,10 +1,17 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AuditActionType, ConsentStatus, TemplateCategory } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { MetaMessagesAdapter } from '../templates/meta-messages.adapter';
 import { ChatStorageService } from '../clients/chat-storage.service';
+import { SettingsService } from '../settings/settings.service';
+import {
+  AUTO_REPLY_SETTING_KEY,
+  AutoReplyConfig,
+  DEFAULT_AUTO_REPLY_CONFIG,
+  normalizeAutoReplyConfig,
+} from './auto-reply.config';
 import * as crypto from 'crypto';
 
 export interface ChatTurnContext {
@@ -71,7 +78,57 @@ export class LlmReplyService {
     private readonly metaAdapter: MetaMessagesAdapter,
     private readonly config: ConfigService,
     private readonly chatStorage: ChatStorageService,
+    @Optional() private readonly settingsService?: SettingsService,
   ) {}
+
+  getActiveConfig(): AutoReplyConfig {
+    const stored = this.settingsService?.get<AutoReplyConfig>(AUTO_REPLY_SETTING_KEY);
+    return stored ? normalizeAutoReplyConfig(stored) : DEFAULT_AUTO_REPLY_CONFIG;
+  }
+
+  simulateQuery(
+    messageText: string,
+    turnCount = 1,
+  ): {
+    matchedRule: string;
+    escalated: boolean;
+    replyText: string;
+    enabled: boolean;
+  } {
+    const activeConfig = this.getActiveConfig();
+    if (!activeConfig.enabled) {
+      return {
+        matchedRule: 'DISABLED',
+        escalated: false,
+        replyText: '',
+        enabled: false,
+      };
+    }
+
+    const trimmed = messageText.trim();
+    const upperText = trimmed.toUpperCase();
+    const hasSensitiveKeyword = activeConfig.escalationKeywords.some((kw) =>
+      upperText.includes(kw.toUpperCase()),
+    );
+    const exceedsDepthThreshold = turnCount >= activeConfig.maxUnescortedTurns;
+
+    if (hasSensitiveKeyword || exceedsDepthThreshold) {
+      return {
+        matchedRule: hasSensitiveKeyword ? 'ESCALATION_KEYWORD' : 'DEPTH_LIMIT',
+        escalated: true,
+        replyText: activeConfig.escalationMessage,
+        enabled: true,
+      };
+    }
+
+    const match = this.matchConfiguredReply(trimmed, activeConfig);
+    return {
+      matchedRule: match.matchedRule,
+      escalated: false,
+      replyText: match.replyText,
+      enabled: true,
+    };
+  }
 
   /**
    * Processes inbound WhatsApp user query with conversational turn tracking,
@@ -109,11 +166,22 @@ export class LlmReplyService {
       timestamp: Date.now(),
     });
 
+    const activeConfig = this.getActiveConfig();
+    if (!activeConfig.enabled) {
+      this.logger.log(`Auto-reply is disabled in settings; skipping inbound reply for ${fromPhone}`);
+      return {
+        handled: false,
+        escalated: false,
+        replyText: '',
+        turnCount: ctx.turnCount,
+      };
+    }
+
     const upperText = messageText.toUpperCase();
-    const hasSensitiveKeyword = SENSITIVE_ESCALATION_KEYWORDS.some((kw) =>
-      upperText.includes(kw),
+    const hasSensitiveKeyword = activeConfig.escalationKeywords.some((kw) =>
+      upperText.includes(kw.toUpperCase()),
     );
-    const exceedsDepthThreshold = ctx.turnCount >= this.MAX_UNESCORTED_TURNS;
+    const exceedsDepthThreshold = ctx.turnCount >= activeConfig.maxUnescortedTurns;
 
     let replyText = '';
     let shouldEscalate = false;
@@ -122,7 +190,7 @@ export class LlmReplyService {
     if (ctx.isEscalated || hasSensitiveKeyword || exceedsDepthThreshold) {
       shouldEscalate = true;
       ctx.isEscalated = true;
-      replyText = AUTHORITY_CONTACT_MESSAGE;
+      replyText = activeConfig.escalationMessage;
 
       this.logger.warn(
         `🚨 Inbound query from ${fromPhone} escalated to authority (Turn: ${ctx.turnCount}, Keyword: ${hasSensitiveKeyword}, Deep: ${exceedsDepthThreshold})`,
@@ -132,7 +200,7 @@ export class LlmReplyService {
       await this.recordEscalationAudit(fromPhone, messageText, ctx.turnCount, hasSensitiveKeyword ? 'SENSITIVE_KEYWORD' : 'CONVERSATION_DEPTH_LIMIT');
     } else {
       // 3. Generate knowledgeable, brand-aligned assistant reply
-      replyText = await this.generateLlmResponse(messageText, ctx.history);
+      replyText = await this.generateLlmResponse(messageText, ctx.history, activeConfig);
     }
 
     // 4. Record bot response in context and update Redis (24-hour expiration)
@@ -195,32 +263,53 @@ export class LlmReplyService {
    */
   private async generateLlmResponse(
     userQuery: string,
-    history: Array<{ role: 'user' | 'assistant'; text: string }>,
+    _history: Array<{ role: 'user' | 'assistant'; text: string }>,
+    activeConfig: AutoReplyConfig = this.getActiveConfig(),
   ): Promise<string> {
+    return this.matchConfiguredReply(userQuery, activeConfig).replyText;
+  }
+
+  private matchConfiguredReply(
+    userQuery: string,
+    activeConfig: AutoReplyConfig,
+  ): { matchedRule: string; replyText: string } {
     const q = userQuery.toLowerCase().trim();
 
-    // Check for greetings
-    if (/^(hi|hello|hey|namaste|good morning|good evening)/i.test(q)) {
-      return `Hello! Welcome to Wealth Transformers India Pvt Ltd. 🌟\n\nHow can we assist you with your investment journey today? You can ask about our account opening process, research reports, wealth solutions, or customer services.`;
+    const matchedGreeting = activeConfig.greetingTriggers.find((trigger) => {
+      const normalized = trigger.toLowerCase().trim();
+      if (!normalized) return false;
+      return (
+        q === normalized ||
+        q.startsWith(`${normalized} `) ||
+        q.startsWith(`${normalized},`) ||
+        q.startsWith(`${normalized}!`)
+      );
+    });
+    if (matchedGreeting) {
+      return {
+        matchedRule: `GREETING:${matchedGreeting}`,
+        replyText: activeConfig.greetingMessage,
+      };
     }
 
-    // Account opening / KYC
-    if (q.includes('account') || q.includes('open') || q.includes('demat') || q.includes('kyc')) {
-      return `To open a Demat & Trading account with Wealth Transformers India Pvt Ltd, you will need:\n1. PAN Card\n2. Aadhaar (linked to mobile for e-Sign)\n3. Bank statement/cheque copy\n\nYou can complete 100% digital onboarding in 5 minutes at: https://wealthtransformers.in/onboard\n\nWould you like our onboarding specialist to call you?`;
+    for (const rule of activeConfig.faqRules) {
+      if (!rule.enabled) continue;
+      const hit = rule.keywords.find((kw) => {
+        const normalized = kw.toLowerCase().trim();
+        return normalized.length > 0 && q.includes(normalized);
+      });
+      if (hit) {
+        return {
+          matchedRule: `FAQ:${rule.title}`,
+          replyText: rule.response,
+        };
+      }
     }
 
-    // Market timing / holiday calendar
-    if (q.includes('timing') || q.includes('hours') || q.includes('holiday') || q.includes('market open')) {
-      return `Indian Equity Markets (NSE / BSE) trade Monday through Friday from 9:15 AM to 3:30 PM IST (Pre-market 9:00 AM - 9:08 AM).\n\nCommodity trading (MCX) is open till 11:30 PM / 11:55 PM IST.\n\nAll markets remain closed on national holidays and weekends.`;
-    }
-
-    // Research / Reports
-    if (q.includes('research') || q.includes('report') || q.includes('newsletter') || q.includes('recommendation')) {
-      return `Wealth Transformers India Pvt Ltd publishes institutional research reports and weekly wealth momentum insights for registered clients.\n\nPlease note: In compliance with SEBI regulations, all investments are subject to market risks. We do not provide speculative intra-day calls on WhatsApp. Access verified research on our portal: https://wealthtransformers.in/research`;
-    }
-
-    // Default polite conversational response
-    return `Thank you for contacting Wealth Transformers India Pvt Ltd. We have noted your query: "${userQuery}".\n\nFor in-depth portfolio review, account-specific queries, or personalized wealth structuring, please let us know or type 'AUTHORITY' to connect with a senior manager.`;
+    return {
+      matchedRule: 'FALLBACK',
+      replyText: activeConfig.fallbackMessage,
+    };
   }
 
   /**

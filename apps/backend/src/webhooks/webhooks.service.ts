@@ -5,6 +5,10 @@ import { LlmReplyService } from '../chat/llm-reply.service';
 import { ChatStorageService } from '../clients/chat-storage.service';
 import { ChatEventsService } from '../clients/chat-events.service';
 import { SettingsService } from '../settings/settings.service';
+import {
+  AUTO_REPLY_SETTING_KEY,
+  normalizeAutoReplyConfig,
+} from '../chat/auto-reply.config';
 import { MetaMessagesAdapter } from '../templates/meta-messages.adapter';
 import * as crypto from 'crypto';
 import { DeliveryStatus, ConsentStatus, ConsentSource } from '@prisma/client';
@@ -146,10 +150,19 @@ export class WebhooksService {
       if (incomingStatus === DeliveryStatus.READ) updateData.readAt = timestamp;
       if (incomingStatus === DeliveryStatus.FAILED) updateData.failedAt = timestamp;
 
-      await this.prisma.messageLog.update({
-        where: { id: existingLog.id },
-        data: updateData,
-      });
+      await Promise.all([
+        this.prisma.messageLog.update({
+          where: { id: existingLog.id },
+          data: updateData,
+        }),
+        this.chatStorage.updateMessageStatusByWamid(wamid, incomingStatus).catch(() => null),
+        this.prisma.client
+          .updateMany({
+            where: { id: existingLog.clientId },
+            data: { lastMessageStatus: incomingStatus },
+          })
+          .catch(() => {}),
+      ]);
 
       this.logger.log(`Status monotonic transition for ${wamid}: ${existingLog.deliveryStatus} -> ${incomingStatus}`);
       this.chatEvents?.emit({
@@ -235,9 +248,14 @@ export class WebhooksService {
       });
 
       // Send single automated STOP confirmation directly via MetaMessagesAdapter so it is not blocked by OPTED_OUT guard
-      const confirmationText =
-        'You have been unsubscribed from Wealth Transformers WhatsApp updates. Reply START anytime to re-subscribe.';
-      await this.sendConsentConfirmationReply(fromPhone, client?.id || result.clientId, confirmationText);
+      const autoReplyConfig = normalizeAutoReplyConfig(
+        this.settingsService?.get(AUTO_REPLY_SETTING_KEY),
+      );
+      await this.sendConsentConfirmationReply(
+        fromPhone,
+        client?.id || result.clientId,
+        autoReplyConfig.stopConfirmationMessage,
+      );
       return;
     }
 
@@ -254,9 +272,14 @@ export class WebhooksService {
           `Inbound keyword trigger: ${normalizedText}`,
           ConsentSource.WHATSAPP_REPLY,
         );
-        const confirmationText =
-          'Thank you! You are now subscribed to Wealth Transformers WhatsApp updates. Reply STOP anytime to opt out.';
-        await this.sendConsentConfirmationReply(fromPhone, client.id, confirmationText);
+        const autoReplyConfig = normalizeAutoReplyConfig(
+          this.settingsService?.get(AUTO_REPLY_SETTING_KEY),
+        );
+        await this.sendConsentConfirmationReply(
+          fromPhone,
+          client.id,
+          autoReplyConfig.startConfirmationMessage,
+        );
       }
       return;
     }

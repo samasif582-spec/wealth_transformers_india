@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Search,
@@ -147,7 +147,7 @@ export const CustomMessagesPage: React.FC = () => {
   const queryClient = useQueryClient();
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [tierFilter, setTierFilter] = useState<'ALL' | 'OPTED_IN' | 'HNI' | 'RETAIL'>('ALL');
+  const [tierFilter, setTierFilter] = useState<'ALL' | 'OPTED_IN' | 'HNI' | 'RETAIL' | 'CORPORATE' | 'PROSPECT'>('ALL');
   const [extraClients, setExtraClients] = useState<ClientChatItem[]>([]);
   const [clientPage, setClientPage] = useState(1);
   const [loadingMoreClients, setLoadingMoreClients] = useState(false);
@@ -178,8 +178,11 @@ export const CustomMessagesPage: React.FC = () => {
     return () => clearTimeout(t);
   }, [searchInput]);
 
-  // Sidebar Chat List Query (React Query + IndexedDB hydration)
-  const chatListKey = ['chat-list', tierFilter, debouncedSearch] as const;
+  // Sidebar Chat List Query (memoized key prevents SSE reconnects on every render)
+  const chatListKey = useMemo(
+    () => ['chat-list', tierFilter, debouncedSearch] as const,
+    [tierFilter, debouncedSearch],
+  );
   const { data: chatListData, isFetching: loadingClients, refetch: refetchChats } = useQuery({
     queryKey: chatListKey,
     staleTime: 20_000,
@@ -982,6 +985,7 @@ export const CustomMessagesPage: React.FC = () => {
                   onClick={() => {
                     setSearchInput('');
                     setExtraClients([]);
+                    setClientPage(1);
                   }}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                   title="Clear search"
@@ -992,7 +996,7 @@ export const CustomMessagesPage: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-              {(['ALL', 'OPTED_IN', 'HNI', 'RETAIL'] as const).map((t) => (
+              {(['ALL', 'OPTED_IN', 'HNI', 'RETAIL', 'CORPORATE', 'PROSPECT'] as const).map((t) => (
                 <button
                   key={t}
                   type="button"

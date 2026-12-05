@@ -137,6 +137,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         errorMessage: 'Client account is deleted, inactive, or not found',
         failedAt: new Date(),
       });
+      if (campaignId) await this.checkAndUpdateCampaignCompletion(campaignId);
       return { status: 'DISCARDED', reason: 'CLIENT_INACTIVE' };
     }
 
@@ -150,6 +151,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         errorMessage: `Communication consent is ${client.communicationConsent}`,
         failedAt: new Date(),
       });
+      if (campaignId) await this.checkAndUpdateCampaignCompletion(campaignId);
       return { status: 'DISCARDED', reason: 'CONSENT_NOT_OPTED_IN' };
     }
 
@@ -167,6 +169,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         errorMessage: 'Recipient phone is in active Redis suppression list',
         failedAt: new Date(),
       });
+      if (campaignId) await this.checkAndUpdateCampaignCompletion(campaignId);
       return { status: 'DISCARDED', reason: 'REDIS_SUPPRESSED' };
     }
 
@@ -249,6 +252,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         errorMessage: `Template ${templateId} is not in APPROVED state`,
         failedAt: new Date(),
       });
+      if (campaignId) await this.checkAndUpdateCampaignCompletion(campaignId);
       return { status: 'DISCARDED', reason: 'TEMPLATE_NOT_APPROVED' };
     }
 
@@ -403,6 +407,10 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         retryCount: job.attemptsMade,
       });
 
+      if (campaignId) {
+        await this.checkAndUpdateCampaignCompletion(campaignId);
+      }
+
       return { status: 'FAILED', reason: 'AMBIGUOUS_TIMEOUT' };
     }
 
@@ -477,6 +485,16 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
               completedAt: new Date(),
             },
           });
+          await this.prisma.campaignStateTransition
+            .create({
+              data: {
+                campaignId,
+                fromStatus: CampaignStatus.EXECUTING,
+                toStatus: CampaignStatus.COMPLETED,
+                note: 'All recipients processed',
+              },
+            })
+            .catch(() => {});
           this.logger.log(`🎉 Campaign ${campaign.name} (${campaignId}) marked COMPLETED`);
         }
       }

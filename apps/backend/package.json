@@ -31,6 +31,7 @@
     "@nestjs/passport": "^10.0.3",
     "@nestjs/platform-express": "^10.3.0",
     "@nestjs/throttler": "^5.1.1",
+    "@noble/post-quantum": "0.7.1",
     "@prisma/client": "^5.11.0",
     "@sentry/node": "^8.0.0",
     "@types/bcrypt": "^5.0.2",
@@ -42,6 +43,7 @@
     "@types/qrcode": "^1.5.5",
     "@types/speakeasy": "^2.0.8",
     "@types/uuid": "^9.0.7",
+    "argon2": "0.45.2",
     "bcrypt": "^5.1.1",
     "bullmq": "^5.4.0",
     "class-transformer": "^0.5.1",
@@ -93,6 +95,9 @@
     "transform": {
       "^.+\\.(t|j)s$": "ts-jest"
     },
+    "transformIgnorePatterns": [
+      "node_modules/(?!(@noble)/)"
+    ],
     "collectCoverageFrom": [
       "**/*.(t|j)s"
     ],

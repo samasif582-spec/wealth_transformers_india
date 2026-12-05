@@ -17,6 +17,7 @@ const BillingPage = lazy(() => import('./routes/billing').then((m) => ({ default
 const AnalyticsPage = lazy(() => import('./routes/analytics').then((m) => ({ default: m.AnalyticsPage })));
 const CustomMessagesPage = lazy(() => import('./routes/messages').then((m) => ({ default: m.CustomMessagesPage })));
 const BirthdayWishesPage = lazy(() => import('./routes/birthdays').then((m) => ({ default: m.BirthdayWishesPage })));
+const AutoRepliesPage = lazy(() => import('./routes/auto-replies').then((m) => ({ default: m.AutoRepliesPage })));
 const SettingsPage = lazy(() => import('./routes/settings').then((m) => ({ default: m.SettingsPage })));
 const AuditPage = lazy(() => import('./routes/audit').then((m) => ({ default: m.AuditPage })));
 
@@ -62,6 +63,7 @@ export const AppRoutes: React.FC = () => {
         <Route path="/billing" element={<BillingPage />} />
         <Route path="/messages" element={<CustomMessagesPage />} />
         <Route path="/birthdays" element={<BirthdayWishesPage />} />
+        <Route path="/auto-replies" element={<AutoRepliesPage />} />
         <Route path="/settings" element={<SettingsPage />} />
 
         {/* Super Admin Exclusive Views */}

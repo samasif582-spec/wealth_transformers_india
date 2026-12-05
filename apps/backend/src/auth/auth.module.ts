@@ -21,15 +21,15 @@ import { RedisModule } from '../redis/redis.module';
       useFactory: (config: ConfigService) => {
         const pubKeyRaw = config.get<string>('JWT_PUBLIC_KEY', '');
         const privKeyRaw = config.get<string>('JWT_PRIVATE_KEY', '');
+        if (!pubKeyRaw || !privKeyRaw) {
+          throw new Error('JWT_PUBLIC_KEY and JWT_PRIVATE_KEY environment variables are required (fail-closed)');
+        }
         return {
-          publicKey: pubKeyRaw
-            ? Buffer.from(pubKeyRaw, 'base64').toString('utf-8')
-            : undefined,
-          privateKey: privKeyRaw
-            ? Buffer.from(privKeyRaw, 'base64').toString('utf-8')
-            : undefined,
+          publicKey: Buffer.from(pubKeyRaw, 'base64').toString('utf-8'),
+          privateKey: Buffer.from(privKeyRaw, 'base64').toString('utf-8'),
           signOptions: {
             algorithm: 'RS256',
+            keyid: config.get<string>('JWT_KEY_ID', 'wt-rs256-v2'),
             expiresIn: Number(config.get<number>('JWT_ACCESS_TOKEN_TTL', 900)),
           },
         };

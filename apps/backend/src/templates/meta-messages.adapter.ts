@@ -49,9 +49,16 @@ export class MetaMessagesAdapter {
   constructor(private readonly config: ConfigService) {}
 
   public get metaToken(): string {
-    const token = this.config.get<string>('META_ACCESS_TOKEN') || process.env['META_ACCESS_TOKEN'] || '';
+    const token = (this.config.get<string>('META_ACCESS_TOKEN') || process.env['META_ACCESS_TOKEN'] || '').trim();
     if (this.dispatchMode === 'virtualized' && (!token || token === 'dev_meta_access_token')) {
-      return process.env['WA_SIM_API_KEY'] || 'wa-sim-local-dev-token';
+      const waSimKey = (process.env['WA_SIM_API_KEY'] || '').trim();
+      if (!waSimKey) {
+        throw new Error('WA_SIM_API_KEY or META_ACCESS_TOKEN environment variable is required in virtualized mode');
+      }
+      return waSimKey;
+    }
+    if (this.dispatchMode === 'meta' && !token) {
+      throw new Error('META_ACCESS_TOKEN environment variable is required in meta mode');
     }
     return token;
   }

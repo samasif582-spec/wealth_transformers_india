@@ -63,6 +63,7 @@ async function bootstrap(): Promise<void> {
       frameguard: { action: 'deny' },
       noSniff: true,
       referrerPolicy: { policy: 'no-referrer' },
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
       xssFilter: true,
     }),
   );

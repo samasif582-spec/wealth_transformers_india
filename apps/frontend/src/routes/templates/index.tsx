@@ -20,6 +20,7 @@ import {
   Paperclip,
   ZoomIn,
   Trash2,
+  Search,
 } from 'lucide-react';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { ErrorBoundary } from '../../components/ui/ErrorBoundary';
@@ -133,6 +134,11 @@ export const TemplatesPage: React.FC = () => {
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<TemplateRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [page, setPage] = useState(1);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -191,7 +197,11 @@ export const TemplatesPage: React.FC = () => {
   const fetchTemplates = async () => {
     try {
       setLoading(true);
-      const res = await apiClient.get('/templates?limit=50');
+      const params: Record<string, any> = { page, limit: 25 };
+      if (debouncedSearch) params.search = debouncedSearch;
+      if (categoryFilter !== 'ALL') params.category = categoryFilter;
+      if (statusFilter !== 'ALL') params.status = statusFilter;
+      const res = await apiClient.get('/templates', { params });
       const tData = res.data;
       const rawList = Array.isArray(tData) ? tData : tData.data || [];
 
@@ -248,7 +258,7 @@ export const TemplatesPage: React.FC = () => {
       });
 
       setTemplates(list);
-      setTotalCount(list.length);
+      setTotalCount(tData.total ?? list.length);
     } catch (err: any) {
       toast.error('Query Failed', err.message || 'Could not fetch templates');
     } finally {
@@ -257,8 +267,17 @@ export const TemplatesPage: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchTemplates();
-  }, []);
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, categoryFilter, statusFilter]);
+
+  useEffect(() => {
+    void fetchTemplates();
+  }, [debouncedSearch, categoryFilter, statusFilter, page]);
 
   // Extract variables with regex: /\{\{(\d+)\}\}/g
   const extractedVars = Array.from(
@@ -557,6 +576,45 @@ export const TemplatesPage: React.FC = () => {
         </div>
       </div>
 
+      {/* Search & Filter Controls */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="relative flex-1 max-w-md">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search template name..."
+            className="w-full pl-9 pr-4 py-2 rounded-full text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedControl
+            id="template-category-filter"
+            size="sm"
+            value={categoryFilter}
+            onChange={(v) => setCategoryFilter(v)}
+            options={[
+              { value: 'ALL', label: 'All Types' },
+              { value: 'MARKETING', label: 'Marketing' },
+              { value: 'UTILITY', label: 'Utility' },
+            ]}
+          />
+          <SegmentedControl
+            id="template-status-filter"
+            size="sm"
+            value={statusFilter}
+            onChange={(v) => setStatusFilter(v)}
+            options={[
+              { value: 'ALL', label: 'All Status' },
+              { value: 'APPROVED', label: 'Approved' },
+              { value: 'PENDING', label: 'Pending' },
+              { value: 'REJECTED', label: 'Rejected' },
+            ]}
+          />
+        </div>
+      </div>
+
       {/* Templates Table */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
         <DataTable
@@ -564,9 +622,9 @@ export const TemplatesPage: React.FC = () => {
           data={templates}
           loading={loading}
           total={totalCount}
-          page={1}
-          limit={50}
-          onPageChange={() => {}}
+          page={page}
+          limit={25}
+          onPageChange={setPage}
         />
       </div>
 

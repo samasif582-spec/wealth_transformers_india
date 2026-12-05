@@ -190,7 +190,7 @@ export class CampaignsService {
       where.name = { contains: query.search, mode: 'insensitive' };
     }
 
-    const [total, data] = await Promise.all([
+    const [total, rawData] = await Promise.all([
       this.prisma.campaign.count({ where }),
       this.prisma.campaign.findMany({
         where,
@@ -210,6 +210,18 @@ export class CampaignsService {
       }),
     ]);
 
+    const data = await Promise.all(
+      rawData.map(async (c) => {
+        if (c.status === CampaignStatus.EXECUTING) {
+          const reconciled = await this.reconcileExecutingCampaign(c.id, c.dispatchedAt);
+          if (reconciled) {
+            return { ...c, status: CampaignStatus.COMPLETED, completedAt: new Date() };
+          }
+        }
+        return c;
+      }),
+    );
+
     return {
       data,
       total,
@@ -219,11 +231,41 @@ export class CampaignsService {
     };
   }
 
+  private async reconcileExecutingCampaign(id: string, dispatchedAt?: Date | null): Promise<boolean> {
+    if (dispatchedAt && Date.now() - new Date(dispatchedAt).getTime() < 5000) {
+      return false;
+    }
+    const [queuedCount, totalCount] = await Promise.all([
+      this.prisma.messageLog.count({
+        where: { campaignId: id, deliveryStatus: DeliveryStatus.QUEUED },
+      }),
+      this.prisma.messageLog.count({ where: { campaignId: id } }),
+    ]);
+    if (totalCount > 0 && queuedCount === 0) {
+      await this.prisma.campaign.updateMany({
+        where: { id, status: CampaignStatus.EXECUTING },
+        data: { status: CampaignStatus.COMPLETED, completedAt: new Date() },
+      });
+      await this.prisma.campaignStateTransition
+        .create({
+          data: {
+            campaignId: id,
+            fromStatus: CampaignStatus.EXECUTING,
+            toStatus: CampaignStatus.COMPLETED,
+            note: 'All recipients processed',
+          },
+        })
+        .catch(() => {});
+      return true;
+    }
+    return false;
+  }
+
   /**
-   * Retrieves single campaign with delivery stats.
+   * Retrieves single campaign with delivery stats, actor-enriched stateTransitions, and AuditLogs.
    */
   async findOne(id: string) {
-    const campaign = await this.prisma.campaign.findUnique({
+    let campaign = await this.prisma.campaign.findUnique({
       where: { id },
       include: {
         template: true,
@@ -237,12 +279,60 @@ export class CampaignsService {
       throw new NotFoundException(`Campaign ${id} not found`);
     }
 
-    // Aggregate message logs by delivery status
-    const deliverySummary = await this.prisma.messageLog.groupBy({
-      by: ['deliveryStatus'],
-      where: { campaignId: id },
-      _count: true,
-    });
+    if (campaign.status === CampaignStatus.EXECUTING) {
+      const reconciled = await this.reconcileExecutingCampaign(id, campaign.dispatchedAt);
+      if (reconciled) {
+        campaign = (await this.prisma.campaign.findUnique({
+          where: { id },
+          include: {
+            template: true,
+            createdBy: { select: { id: true, fullName: true, email: true } },
+            approvedBy: { select: { id: true, fullName: true, email: true } },
+            stateTransitions: { orderBy: { transitionedAt: 'desc' } },
+          },
+        }))!;
+      }
+    }
+
+    // Aggregate message logs by delivery status + fetch AuditLog entries
+    const actorIds = Array.from(
+      new Set(
+        campaign.stateTransitions
+          .map((t) => t.actorId)
+          .filter((aid): aid is string => Boolean(aid)),
+      ),
+    );
+
+    const [deliverySummary, auditLogs, actors] = await Promise.all([
+      this.prisma.messageLog.groupBy({
+        by: ['deliveryStatus'],
+        where: { campaignId: id },
+        _count: true,
+      }),
+      this.prisma.auditLog.findMany({
+        where: {
+          resourceType: { in: ['Campaign', 'campaign'] },
+          resourceId: id,
+        },
+        include: {
+          actor: { select: { id: true, fullName: true, email: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+      }),
+      actorIds.length > 0
+        ? this.prisma.user.findMany({
+            where: { id: { in: actorIds } },
+            select: { id: true, fullName: true, email: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const actorMap = new Map(actors.map((u) => [u.id, u]));
+    const enrichedTransitions = campaign.stateTransitions.map((t) => ({
+      ...t,
+      actor: t.actorId ? actorMap.get(t.actorId) || null : null,
+    }));
 
     const statusCounts: Record<string, number> = {
       QUEUED: 0,
@@ -259,7 +349,72 @@ export class CampaignsService {
 
     return {
       ...campaign,
+      stateTransitions: enrichedTransitions,
+      auditLogs,
+      statusCounts,
       deliverySummary: statusCounts,
+    };
+  }
+
+  /**
+   * Paginated Per-Recipient Delivery Progression logs for /campaigns/:id.
+   */
+  async getCampaignLogs(
+    id: string,
+    query: { page?: number; limit?: number; status?: string; search?: string },
+  ) {
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
+    const skip = (page - 1) * limit;
+
+    const where: Prisma.MessageLogWhereInput = { campaignId: id };
+    if (query.status && query.status !== 'ALL') {
+      where.deliveryStatus = query.status as DeliveryStatus;
+    }
+    if (query.search && query.search.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { metaMessageId: { contains: q, mode: 'insensitive' } },
+        { client: { fullName: { contains: q, mode: 'insensitive' } } },
+        { client: { whatsappNumber: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
+
+    const [total, data] = await Promise.all([
+      this.prisma.messageLog.count({ where }),
+      this.prisma.messageLog.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: [{ dispatchedAt: 'desc' }, { id: 'asc' }],
+        select: {
+          id: true,
+          deliveryStatus: true,
+          metaMessageId: true,
+          dispatchedAt: true,
+          sentAt: true,
+          deliveredAt: true,
+          readAt: true,
+          failedAt: true,
+          errorMessage: true,
+          client: {
+            select: {
+              id: true,
+              fullName: true,
+              whatsappNumber: true,
+              categoryTier: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    return {
+      data,
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit) || 1,
     };
   }
 

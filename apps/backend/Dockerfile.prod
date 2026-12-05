@@ -1,5 +1,5 @@
 # ── Stage 1: builder ──────────────────────────────────────────────────────────
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 WORKDIR /app
 
 # Install build tools for native modules
@@ -27,7 +27,7 @@ RUN npx prisma generate
 RUN npm run build
 
 # ── Stage 2: runner ───────────────────────────────────────────────────────────
-FROM node:20-alpine AS runner
+FROM node:24-alpine AS runner
 WORKDIR /app
 
 # Install runtime dependencies only (openssl for Prisma, postgresql-client for backups, wget for healthcheck)

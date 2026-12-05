@@ -58,7 +58,10 @@ export const CampaignsPage: React.FC = () => {
   const [dispatchingId, setDispatchingId] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('ALL');
+  const fetchSeqRef = React.useRef(0);
+  const abortControllerRef = React.useRef<AbortController | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [confirmAction, setConfirmAction] = useState<{
     mode: 'DELETE' | 'BACKUP_DELETE';
@@ -80,23 +83,40 @@ export const CampaignsPage: React.FC = () => {
   const [downloadingZip, setDownloadingZip] = useState(false);
 
   const fetchCampaigns = async () => {
+    const seq = ++fetchSeqRef.current;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     try {
       setLoading(true);
       const params: any = { page, limit: 20 };
-      if (search.trim()) params.search = search.trim();
+      if (debouncedSearch) params.search = debouncedSearch;
       if (typeFilter !== 'ALL') params.type = typeFilter;
 
       const [campRes, statsRes, pendingRes] = await Promise.allSettled([
-        apiClient.get('/campaigns', { params }),
-        apiClient.get('/clients/stats'),
-        apiClient.get('/campaigns', { params: { status: 'PENDING_APPROVAL', limit: 1 } }),
+        apiClient.get('/campaigns', { params, signal: controller.signal }),
+        apiClient.get('/clients/stats', { signal: controller.signal }),
+        apiClient.get('/campaigns', {
+          params: { status: 'PENDING_APPROVAL', limit: 1 },
+          signal: controller.signal,
+        }),
       ]);
+
+      if (seq !== fetchSeqRef.current) return;
 
       if (campRes.status === 'fulfilled') {
         const cData = campRes.value.data;
         const list: CampaignRow[] = Array.isArray(cData) ? cData : cData.data || [];
         setCampaigns(list);
         setTotalCount(cData.total ?? list.length);
+      } else if ((campRes.reason as any)?.name !== 'CanceledError' && (campRes.reason as any)?.code !== 'ERR_CANCELED') {
+        toast.error(
+          'Filter Query Failed',
+          (campRes.reason as any)?.response?.data?.message || (campRes.reason as any)?.message || 'Could not load campaigns',
+        );
       }
 
       if (statsRes.status === 'fulfilled') {
@@ -111,18 +131,47 @@ export const CampaignsPage: React.FC = () => {
         );
       }
     } catch (err: any) {
-      toast.error('Query Failed', err.message || 'Could not fetch campaigns');
+      if (err?.name !== 'CanceledError' && err?.code !== 'ERR_CANCELED') {
+        toast.error('Query Failed', err.message || 'Could not fetch campaigns');
+      }
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchCampaigns();
+    const t = setTimeout(() => {
+      setDebouncedSearch(search.trim());
     }, 300);
-    return () => clearTimeout(timer);
-  }, [search, typeFilter, page]);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, typeFilter]);
+
+  useEffect(() => {
+    void fetchCampaigns();
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, [debouncedSearch, typeFilter, page]);
+
+  // Auto-poll every 5s while any campaign is EXECUTING so status flips to COMPLETED automatically
+  useEffect(() => {
+    const hasActive = campaigns.some(
+      (c) => c.status === 'EXECUTING' || c.status === 'RUNNING' || c.status === 'QUEUED',
+    );
+    if (!hasActive) return;
+    const interval = setInterval(() => {
+      if (!document.hidden) {
+        void fetchCampaigns();
+      }
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [campaigns, debouncedSearch, typeFilter, page]);
 
   const togglePause = async (campaign: CampaignRow) => {
     try {
@@ -300,6 +349,7 @@ export const CampaignsPage: React.FC = () => {
           PROMOTIONAL: 'info',
           FESTIVAL: 'purple',
           BIRTHDAY: 'success',
+          ANNOUNCEMENT: 'warning',
           ANNIVERSARY: 'cyan',
           SERVICE_NOTIFICATION: 'default',
         };

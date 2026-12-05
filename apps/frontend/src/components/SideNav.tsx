@@ -15,6 +15,7 @@ import {
   LucideIcon,
   Sparkles,
   Cake,
+  Bot,
 } from 'lucide-react';
 import { useAuthStore, UserRole } from '../stores/auth.store';
 import { WealthTransformersLogo } from './brand/WealthTransformersLogo';
@@ -43,6 +44,7 @@ const NAV_ITEMS: NavItem[] = [
   { label: 'Send Broadcast', path: '/campaigns', icon: Send },
   { label: 'Birthday Wishes', path: '/birthdays', icon: Cake },
   { label: 'Custom Messages', path: '/messages', icon: MessageSquare },
+  { label: 'Auto-Replies & FAQs', path: '/auto-replies', icon: Bot },
   {
     label: 'Bills',
     path: '/billing',
