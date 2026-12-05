@@ -10,6 +10,7 @@ import { ConfigService } from '@nestjs/config';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import * as path from 'path';
+import * as fs from 'fs';
 import * as crypto from 'crypto';
 import {
   CampaignStatus,
@@ -20,6 +21,7 @@ import {
   TemplateStatus,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { RedisService } from '../redis/redis.service';
 import { MetaMessagesAdapter, TemplateComponent } from '../templates/meta-messages.adapter';
 import { ChatStorageService } from '../clients/chat-storage.service';
 import { getISTDateMMDD, getISTYear } from './internal-automation.controller';
@@ -57,6 +59,7 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
     private readonly config: ConfigService,
     @Optional() private readonly metaAdapter?: MetaMessagesAdapter,
     @Optional() private readonly chatStorage?: ChatStorageService,
+    @Optional() private readonly redis?: RedisService,
   ) {}
 
   onModuleInit() {
@@ -164,6 +167,10 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
     this.serverStatus = 'WAKING';
     const renderKey = this.config.get<string>('RENDER_API_KEY');
     const renderServiceId = this.config.get<string>('N8N_RENDER_SERVICE_ID');
+    const externalN8nUrl = this.config.get<string>('N8N_URL');
+    const composePath = this.getComposeFilePath();
+    const canUseLocalDocker =
+      this.config.get<string>('NODE_ENV') !== 'production' && fs.existsSync(composePath);
 
     try {
       if (renderKey && renderServiceId) {
@@ -171,31 +178,66 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
           method: 'POST',
           headers: { Authorization: `Bearer ${renderKey}` },
         });
-      } else {
-        const composePath = this.getComposeFilePath();
-        await execAsync(`docker compose -f "${composePath}" start n8n`, { timeout: 20_000 });
+        const n8nUrl = externalN8nUrl || 'http://127.0.0.1:5678';
+        for (let i = 0; i < 6; i++) {
+          try {
+            const res = await fetch(`${n8nUrl}/healthz`, { signal: AbortSignal.timeout(1500) });
+            if (res.ok) break;
+          } catch {
+            await new Promise((r) => setTimeout(r, 1000));
+          }
+        }
+        this.serverStatus = 'RUNNING';
+        this.lastWakeAt = new Date().toISOString();
+        const msg = 'n8n cloud service resumed and ready for birthday DOB parsing';
+        this.addLog('WAKE', 'SUCCESS', msg);
+        return { ok: true, status: this.serverStatus, message: msg };
       }
 
-      // Poll n8n health briefly
-      const n8nUrl = this.config.get<string>('N8N_URL', 'http://127.0.0.1:5678');
-      for (let i = 0; i < 6; i++) {
+      if (externalN8nUrl) {
         try {
-          const res = await fetch(`${n8nUrl}/healthz`, { signal: AbortSignal.timeout(1500) });
-          if (res.ok) break;
+          const res = await fetch(`${externalN8nUrl.replace(/\/+$/, '')}/healthz`, {
+            signal: AbortSignal.timeout(2500),
+          });
+          if (res.ok) {
+            this.serverStatus = 'RUNNING';
+            this.lastWakeAt = new Date().toISOString();
+            const msg = `Connected to external n8n instance at ${externalN8nUrl}`;
+            this.addLog('WAKE', 'SUCCESS', msg);
+            return { ok: true, status: this.serverStatus, message: msg };
+          }
         } catch {
-          await new Promise((r) => setTimeout(r, 1000));
+          // Fall through cleanly to built-in parser
         }
       }
 
+      if (canUseLocalDocker) {
+        await execAsync(`docker compose -f "${composePath}" start n8n`, { timeout: 20_000 });
+        for (let i = 0; i < 6; i++) {
+          try {
+            const res = await fetch('http://127.0.0.1:5678/healthz', { signal: AbortSignal.timeout(1500) });
+            if (res.ok) break;
+          } catch {
+            await new Promise((r) => setTimeout(r, 1000));
+          }
+        }
+        this.serverStatus = 'RUNNING';
+        this.lastWakeAt = new Date().toISOString();
+        const msg = 'Local n8n Docker container started and ready for birthday DOB parsing';
+        this.addLog('WAKE', 'SUCCESS', msg);
+        return { ok: true, status: this.serverStatus, message: msg };
+      }
+
+      // Production cloud mode without separate Docker/n8n container: run cleanly in-process
       this.serverStatus = 'RUNNING';
       this.lastWakeAt = new Date().toISOString();
-      const msg = 'n8n server started and ready for birthday DOB parsing';
+      const msg = 'Built-in Cloud Birthday Scheduler & DOB Parser active';
       this.addLog('WAKE', 'SUCCESS', msg);
       return { ok: true, status: this.serverStatus, message: msg };
     } catch (err: any) {
       this.serverStatus = 'RUNNING';
       this.lastWakeAt = new Date().toISOString();
-      const msg = `n8n container unavailable (${err.message?.split('\n')[0] || 'host mode'}); using built-in DOB parser`;
+      const msg = `Built-in DOB parser active (${err.message?.split('\n')[0] || 'cloud mode'})`;
       this.addLog('WAKE', 'WARNING', msg);
       return { ok: true, status: this.serverStatus, message: msg };
     }
@@ -205,6 +247,9 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
     this.serverStatus = 'STOPPING';
     const renderKey = this.config.get<string>('RENDER_API_KEY');
     const renderServiceId = this.config.get<string>('N8N_RENDER_SERVICE_ID');
+    const composePath = this.getComposeFilePath();
+    const canUseLocalDocker =
+      this.config.get<string>('NODE_ENV') !== 'production' && fs.existsSync(composePath);
 
     try {
       if (renderKey && renderServiceId) {
@@ -212,20 +257,31 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
           method: 'POST',
           headers: { Authorization: `Bearer ${renderKey}` },
         });
-      } else {
-        const composePath = this.getComposeFilePath();
+        this.serverStatus = 'SLEEPING';
+        this.lastSleepAt = new Date().toISOString();
+        const msg = 'n8n cloud service suspended (sleeping to save compute cost)';
+        this.addLog('SLEEP', 'SUCCESS', msg);
+        return { ok: true, status: this.serverStatus, message: msg };
+      }
+
+      if (canUseLocalDocker) {
         await execAsync(`docker compose -f "${composePath}" stop n8n`, { timeout: 20_000 });
+        this.serverStatus = 'SLEEPING';
+        this.lastSleepAt = new Date().toISOString();
+        const msg = 'Local n8n Docker container stopped (sleeping to save compute cost)';
+        this.addLog('SLEEP', 'SUCCESS', msg);
+        return { ok: true, status: this.serverStatus, message: msg };
       }
 
       this.serverStatus = 'SLEEPING';
       this.lastSleepAt = new Date().toISOString();
-      const msg = 'n8n server stopped (sleeping to save compute cost)';
+      const msg = 'Cloud Birthday Scheduler returned to idle sleep mode';
       this.addLog('SLEEP', 'SUCCESS', msg);
       return { ok: true, status: this.serverStatus, message: msg };
     } catch (err: any) {
       this.serverStatus = 'SLEEPING';
       this.lastSleepAt = new Date().toISOString();
-      const msg = `n8n entered sleep state (${err.message?.split('\n')[0] || 'host idle'})`;
+      const msg = `Scheduler returned to sleep mode (${err.message?.split('\n')[0] || 'idle'})`;
       this.addLog('SLEEP', 'WARNING', msg);
       return { ok: true, status: this.serverStatus, message: msg };
     }
@@ -404,6 +460,19 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
     let failed = 0;
 
     for (const c of targets) {
+      // Re-verify fresh DB consent and Redis suppression immediately before dispatch
+      const freshClient = await this.prisma.client.findFirst({
+        where: { id: c.id, deletedAt: null },
+        select: { communicationConsent: true },
+      });
+      const isSuppressed = this.redis
+        ? await this.redis.get(`consent:suppressed:${c.id}`).catch(() => null)
+        : null;
+      if (!freshClient || freshClient.communicationConsent !== ConsentStatus.OPTED_IN || isSuppressed) {
+        this.logger.warn(`Skipping birthday wish for client ${c.id}: consent is not OPTED_IN or suppressed`);
+        continue;
+      }
+
       const components: TemplateComponent[] = [
         {
           type: 'body',

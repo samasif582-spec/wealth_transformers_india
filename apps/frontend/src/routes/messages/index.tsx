@@ -1,30 +1,28 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Search,
   Send,
   MessageSquare,
   Phone,
-  Check,
-  CheckCheck,
-  AlertCircle,
   Clock,
   RefreshCw,
   Sparkles,
-  Paperclip,
-  FileText,
   X,
-  Zap,
-  ExternalLink,
-  RotateCcw,
   Download,
   ShieldCheck,
   ChevronUp,
+  ChevronDown,
 } from 'lucide-react';
 import { apiClient } from '../../lib/api-client';
+import { useAuthStore } from '../../stores/auth.store';
 import { toast } from '../../components/ui/useToast';
 import { Modal } from '../../components/ui/Modal';
 import { Badge } from '../../components/ui/Badge';
 import { ErrorBoundary } from '../../components/ui/ErrorBoundary';
+import { MessageBubble, ClientMessageItem, renderTicks } from './MessageBubble';
+import { ChatComposer, PendingAttachment } from './ChatComposer';
+import { getCachedValue, setCachedValue } from './chat-cache';
 
 interface ClientChatItem {
   id: string;
@@ -40,22 +38,11 @@ interface ClientChatItem {
   unreadCount?: number;
 }
 
-interface ClientMessageItem {
-  id: string;
-  type: 'custom' | 'campaign';
-  direction: 'outbound' | 'inbound';
-  body: string;
-  mediaUrl?: string;
-  mediaType?: 'image' | 'document' | 'video' | 'audio';
-  filename?: string;
-  status: string;
-  wamid?: string;
-  errorMessage?: string;
-  campaignType?: string;
-  campaignName?: string;
-  footerText?: string;
-  buttons?: Array<{ type: string; text: string; url?: string }>;
-  timestamp: string;
+interface MessagesPayload {
+  messages: ClientMessageItem[];
+  hasMore: boolean;
+  windowOpen: boolean;
+  windowExpiresAt: string | null;
 }
 
 interface ApprovedTemplateItem {
@@ -64,47 +51,6 @@ interface ApprovedTemplateItem {
   category: string;
   language: string;
   body: string;
-  headline?: string | null;
-  headerMediaUrl?: string | null;
-}
-
-const QUICK_REPLIES = [
-  {
-    label: 'Advisory Callback',
-    text: 'Hello {{name}}, thank you for reaching out to Wealth Transformers India Pvt Ltd. Our relationship manager will connect with you shortly regarding your portfolio inquiry.',
-  },
-  {
-    label: 'Portfolio Review',
-    text: 'Dear {{name}}, your quarterly wealth portfolio review is ready. Would you like to schedule a 15-minute consultation this week?',
-  },
-  {
-    label: 'KYC Update',
-    text: 'Dear {{name}}, as per SEBI guidelines, please ensure your KYC details are up to date for uninterrupted advisory services. Reply if you need assistance.',
-  },
-  {
-    label: 'Thank You',
-    text: 'Thank you for your confirmation, {{name}}. We appreciate your continued trust in Wealth Transformers India Pvt Ltd.',
-  },
-];
-
-function renderTextWithLinks(text: string) {
-  const urlRegex = /(https?:\/\/[^\s]+)/g;
-  const parts = text.split(urlRegex);
-  return parts.map((part, i) =>
-    urlRegex.test(part) ? (
-      <a
-        key={i}
-        href={part}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="underline text-[#0071E3] dark:text-[#0A84FF] hover:opacity-80 break-all"
-      >
-        {part}
-      </a>
-    ) : (
-      <React.Fragment key={i}>{part}</React.Fragment>
-    ),
-  );
 }
 
 function formatDateDivider(iso: string): string {
@@ -140,372 +86,415 @@ function formatWindowCountdown(expiresAt?: string | null): string {
   return hrs > 0 ? `${hrs}h ${mins}m left` : `${mins}m left`;
 }
 
-function renderTicks(status?: string | null) {
-  if (!status) return null;
-  const s = status.toUpperCase();
-  if (s === 'FAILED') return <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />;
-  if (s === 'READ') return <CheckCheck className="w-3.5 h-3.5 text-[#53BDEB] shrink-0" />;
-  if (s === 'DELIVERED') return <CheckCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />;
-  if (s === 'SENT') return <Check className="w-3.5 h-3.5 text-slate-400 shrink-0" />;
-  return <Clock className="w-3 h-3 text-slate-400 shrink-0" />;
-}
+const SidebarChatRow = React.memo<{
+  c: ClientChatItem;
+  active: boolean;
+  onSelect: (c: ClientChatItem) => void;
+}>(({ c, active, onSelect }) => {
+  const consentColor =
+    c.communicationConsent === 'OPTED_IN'
+      ? 'bg-emerald-500'
+      : c.communicationConsent === 'OPTED_OUT'
+      ? 'bg-rose-500'
+      : 'bg-amber-400';
 
-interface MessageBubbleProps {
-  m: ClientMessageItem;
-  isRetrying: boolean;
-  onLightbox: (url: string) => void;
-  onRetry: (m: ClientMessageItem) => void;
-}
-
-const MessageBubble = React.memo<MessageBubbleProps>(({ m, isRetrying, onLightbox, onRetry }) => {
-  const isOut = m.direction === 'outbound';
   return (
-    <div className={`flex ${isOut ? 'justify-end' : 'justify-start'}`}>
-      <div
-        className={`max-w-[78%] sm:max-w-[65%] rounded-2xl px-3.5 py-2.5 shadow-xs text-[13px] leading-relaxed ${
-          isOut
-            ? 'bg-[#D9FDD3] dark:bg-[#005C4B] text-slate-900 dark:text-white rounded-tr-sm'
-            : 'bg-white dark:bg-[#202C33] text-slate-900 dark:text-white rounded-tl-sm border border-black/[0.04] dark:border-white/[0.05]'
-        }`}
-      >
-        {m.type === 'campaign' && (
-          <div className="flex items-center justify-between gap-2 mb-1.5 pb-1 border-b border-black/[0.06] dark:border-white/[0.08]">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
-              <Sparkles className="w-3 h-3" /> {m.campaignType ? `${m.campaignType} Template` : 'Template Message'}
-            </span>
-            {m.campaignName && (
-              <span className="text-[10px] font-mono text-slate-500 dark:text-slate-300/70 truncate max-w-[160px]">
-                {m.campaignName}
-              </span>
-            )}
-          </div>
-        )}
-
-        {m.mediaUrl && m.mediaType === 'image' && (
-          <button
-            type="button"
-            onClick={() => onLightbox(m.mediaUrl!)}
-            className="block mb-1.5 rounded-xl overflow-hidden cursor-pointer hover:opacity-95 transition-opacity"
-          >
-            <img
-              src={m.mediaUrl}
-              alt="Attachment"
-              loading="lazy"
-              className="max-h-64 rounded-xl object-cover"
-            />
-          </button>
-        )}
-
-        {m.mediaUrl && m.mediaType === 'document' && (
-          <a
-            href={m.mediaUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-2 p-2.5 mb-1.5 rounded-xl bg-black/5 dark:bg-black/20 hover:bg-black/10 transition-colors"
-          >
-            <FileText className="w-5 h-5 text-rose-500 shrink-0" />
-            <span className="text-xs font-medium truncate flex-1">
-              {m.filename || 'Document.pdf'}
-            </span>
-            <ExternalLink className="w-3.5 h-3.5 opacity-60" />
-          </a>
-        )}
-
-        {m.body && (
-          <p className="whitespace-pre-wrap break-words">
-            {renderTextWithLinks(m.body)}
+    <button
+      type="button"
+      onClick={() => onSelect(c)}
+      className={`w-full text-left px-4 py-3 flex items-center gap-3 transition-all cursor-pointer ${
+        active
+          ? 'bg-[#0071E3]/10 dark:bg-white/[0.09] border-l-2 border-[#0071E3]'
+          : 'hover:bg-black/[0.02] dark:hover:bg-white/[0.04]'
+      }`}
+    >
+      <div className="relative w-10 h-10 rounded-full bg-[#00A884]/15 text-[#00A884] font-bold text-sm flex items-center justify-center shrink-0">
+        {c.fullName.slice(0, 2).toUpperCase()}
+        <span
+          className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-white dark:ring-[#111B21] ${consentColor}`}
+          title={`Consent: ${c.communicationConsent}`}
+        />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-1.5">
+          <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+            {c.fullName}
           </p>
-        )}
-
-        {m.footerText && (
-          <p className="mt-1.5 pt-1.5 border-t border-black/[0.05] dark:border-white/[0.08] text-[10.5px] text-slate-500 dark:text-slate-300/75 leading-snug">
-            {m.footerText}
-          </p>
-        )}
-
-        {Array.isArray(m.buttons) && m.buttons.length > 0 && (
-          <div className="mt-2 pt-1.5 border-t border-black/[0.06] dark:border-white/[0.08] flex flex-col gap-1">
-            {m.buttons.map((btn, bIdx) =>
-              btn.url ? (
-                <a
-                  key={bIdx}
-                  href={btn.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-black/[0.04] dark:bg-white/[0.08] hover:bg-black/[0.08] dark:hover:bg-white/[0.14] text-[#0071E3] dark:text-[#0A84FF] text-xs font-semibold transition-colors"
-                >
-                  <ExternalLink className="w-3 h-3" />
-                  {btn.text}
-                </a>
-              ) : (
-                <span
-                  key={bIdx}
-                  className="flex items-center justify-center py-1.5 px-2.5 rounded-lg bg-black/[0.04] dark:bg-white/[0.08] text-[#0071E3] dark:text-[#0A84FF] text-xs font-semibold"
-                >
-                  {btn.text}
-                </span>
-              ),
-            )}
-          </div>
-        )}
-
-        {m.status?.toUpperCase() === 'FAILED' && (
-          <div className="mt-2 pt-1.5 border-t border-rose-500/25 flex items-center justify-between gap-2 text-[11px] text-rose-600 dark:text-rose-300">
-            <span className="truncate max-w-[220px]" title={m.errorMessage || 'Delivery failed'}>
-              Unsent: {m.errorMessage || 'Delivery failed'}
-            </span>
-            {m.type === 'custom' && (
-              <button
-                type="button"
-                disabled={isRetrying}
-                onClick={() => onRetry(m)}
-                className="px-2.5 py-1 rounded-full bg-rose-500/15 hover:bg-rose-500/25 font-semibold flex items-center gap-1 shrink-0 transition-all active:scale-95 cursor-pointer disabled:opacity-50"
-              >
-                <RotateCcw className={`w-3 h-3 ${isRetrying ? 'animate-spin' : ''}`} />
-                {isRetrying ? 'Retrying...' : 'Retry'}
-              </button>
-            )}
-          </div>
-        )}
-
-        <div className="flex items-center justify-end gap-1 mt-1 text-[10px] text-slate-500 dark:text-slate-300/70">
-          <span>
-            {new Date(m.timestamp).toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-            })}
+          <span className="text-[10.5px] text-slate-400 font-mono shrink-0">
+            {c.lastMessageAt ? formatSidebarTime(c.lastMessageAt) : c.categoryTier}
           </span>
-          {isOut && renderTicks(m.status)}
+        </div>
+        <div className="flex items-center justify-between gap-1 mt-0.5">
+          <div className="flex items-center gap-1 min-w-0">
+            {c.lastMessageDirection === 'outbound' && renderTicks(c.lastMessageStatus)}
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              {c.lastMessage || c.whatsappNumber}
+            </p>
+          </div>
+          {(c.unreadCount || 0) > 0 && !active && (
+            <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-[#00A884] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+              {c.unreadCount}
+            </span>
+          )}
         </div>
       </div>
-    </div>
+    </button>
   );
 });
-MessageBubble.displayName = 'MessageBubble';
+SidebarChatRow.displayName = 'SidebarChatRow';
 
 export const CustomMessagesPage: React.FC = () => {
-  const [clients, setClients] = useState<ClientChatItem[]>([]);
-  const [totalClients, setTotalClients] = useState(0);
-  const [clientPage, setClientPage] = useState(1);
-  const [hasMoreClients, setHasMoreClients] = useState(false);
-  const [loadingClients, setLoadingClients] = useState(true);
-  const [loadingMoreClients, setLoadingMoreClients] = useState(false);
-  const [search, setSearch] = useState('');
+  const queryClient = useQueryClient();
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [tierFilter, setTierFilter] = useState<'ALL' | 'OPTED_IN' | 'HNI' | 'RETAIL'>('ALL');
+  const [extraClients, setExtraClients] = useState<ClientChatItem[]>([]);
+  const [clientPage, setClientPage] = useState(1);
+  const [loadingMoreClients, setLoadingMoreClients] = useState(false);
+
   const [selectedClient, setSelectedClient] = useState<ClientChatItem | null>(null);
-
-  const [messages, setMessages] = useState<ClientMessageItem[]>([]);
-  const [hasMoreMessages, setHasMoreMessages] = useState(false);
-  const [loadingOlder, setLoadingOlder] = useState(false);
-  const [windowOpen, setWindowOpen] = useState(false);
-  const [windowExpiresAt, setWindowExpiresAt] = useState<string | null>(null);
-  const [loadingMessages, setLoadingMessages] = useState(false);
-  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
-
-  const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
-  const [showQuickReplies, setShowQuickReplies] = useState(false);
-  const [showAttachModal, setShowAttachModal] = useState(false);
-  const [attachType, setAttachType] = useState<'image' | 'document'>('image');
-  const [attachUrl, setAttachUrl] = useState('');
-  const [attachFilename, setAttachFilename] = useState('');
-  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
-  // Meta 24h Window explainer & Approved Template Picker
   const [showWindowModal, setShowWindowModal] = useState(false);
   const [showTemplatePicker, setShowTemplatePicker] = useState(false);
-  const [approvedTemplates, setApprovedTemplates] = useState<ApprovedTemplateItem[]>([]);
-  const [loadingTemplates, setLoadingTemplates] = useState(false);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
   const [sendingTemplate, setSendingTemplate] = useState(false);
 
   const threadContainerRef = useRef<HTMLDivElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const lastSignatureRef = useRef<string>('');
+  const selectedClientRef = useRef<ClientChatItem | null>(null);
+  selectedClientRef.current = selectedClient;
+  const prependAnchorRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
+  const sseConnectedRef = useRef(false);
 
-  const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
-    chatEndRef.current?.scrollIntoView({ behavior });
-  };
+  // 300ms debounced search
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchInput.trim()), 300);
+    return () => clearTimeout(t);
+  }, [searchInput]);
 
-  const isNearBottom = () => {
-    const el = threadContainerRef.current;
-    if (!el) return true;
-    return el.scrollHeight - el.scrollTop - el.clientHeight < 140;
-  };
-
-  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 16 * 1024 * 1024) {
-      toast.error('File too large', 'Maximum allowed size is 16 MB');
-      return;
-    }
-    try {
-      setUploadingMedia(true);
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await apiClient.post<{
-        url: string;
-        mediaType: 'image' | 'document';
-        filename: string;
-      }>('/clients/chat-media', fd, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      setAttachUrl(res.data.url);
-      setAttachType(res.data.mediaType);
-      setAttachFilename(res.data.filename);
-      setShowAttachModal(true);
-    } catch (err: any) {
-      toast.error('Upload failed', err.response?.data?.message || err.message);
-    } finally {
-      setUploadingMedia(false);
-      e.target.value = '';
-    }
-  };
-
-  const fetchChatList = useCallback(async (pageToLoad = 1, append = false, silent = false) => {
-    if (silent && document.hidden) return;
-    try {
-      if (!silent) {
-        if (append) setLoadingMoreClients(true);
-        else setLoadingClients(true);
-      }
-
-      const params: Record<string, any> = {
-        page: pageToLoad,
-        limit: 40,
-        filter: tierFilter,
-      };
-      if (search.trim()) params.q = search.trim();
-
+  // Sidebar Chat List Query (React Query + IndexedDB hydration)
+  const chatListKey = ['chat-list', tierFilter, debouncedSearch] as const;
+  const { data: chatListData, isFetching: loadingClients, refetch: refetchChats } = useQuery({
+    queryKey: chatListKey,
+    staleTime: 20_000,
+    queryFn: async () => {
+      const params: Record<string, any> = { page: 1, limit: 40, filter: tierFilter };
+      if (debouncedSearch) params.q = debouncedSearch;
       const res = await apiClient.get<{
         data: ClientChatItem[];
         total: number;
-        page: number;
         hasMore: boolean;
       }>('/clients/chats', { params });
-
-      const list = res.data?.data || [];
-      setClients((prev) => (append ? [...prev, ...list] : list));
-      setTotalClients(res.data?.total ?? list.length);
-      setHasMoreClients(Boolean(res.data?.hasMore));
-      if (!silent) setClientPage(pageToLoad);
-
-      if (!append && !selectedClient && list.length > 0) {
-        setSelectedClient(list[0]);
+      if (!debouncedSearch && tierFilter === 'ALL') {
+        void setCachedValue('wt:chat-list:ALL', res.data);
       }
-    } catch (err: any) {
-      if (!silent) toast.error('Failed to load chats', err.message);
-    } finally {
-      if (!silent) {
-        setLoadingClients(false);
-        setLoadingMoreClients(false);
-      }
-    }
-  }, [search, tierFilter, selectedClient]);
+      return res.data;
+    },
+  });
 
-  // 300ms search debounce + filter reload
+  // Cold-start IndexedDB hydration for sidebar
   useEffect(() => {
-    const t = setTimeout(() => {
-      fetchChatList(1, false);
-    }, 300);
-    return () => clearTimeout(t);
-  }, [search, tierFilter]);
-
-  const fetchMessages = useCallback(async (clientId: string, silent = false) => {
-    if (silent && document.hidden) return;
-    try {
-      if (!silent) setLoadingMessages(true);
-      const [msgRes, clientRes] = await Promise.all([
-        apiClient.get<{
-          messages: ClientMessageItem[];
-          hasMore?: boolean;
-          windowOpen?: boolean;
-          windowExpiresAt?: string | null;
-        }>(`/clients/${clientId}/messages`, { params: { limit: 50 } }),
-        silent ? Promise.resolve(null) : apiClient.get<ClientChatItem>(`/clients/${clientId}`),
-      ]);
-
-      const incoming = msgRes.data?.messages || [];
-      const last = incoming[incoming.length - 1];
-      const signature = `${clientId}:${incoming.length}:${last?.id || ''}:${last?.status || ''}:${Boolean(msgRes.data?.windowOpen)}`;
-
-      if (!silent || signature !== lastSignatureRef.current) {
-        const shouldAutoScroll = !silent || isNearBottom();
-        lastSignatureRef.current = signature;
-        setMessages(incoming);
-        setHasMoreMessages(Boolean(msgRes.data?.hasMore));
-        setWindowOpen(Boolean(msgRes.data?.windowOpen));
-        setWindowExpiresAt(msgRes.data?.windowExpiresAt || null);
-        if (shouldAutoScroll) {
-          requestAnimationFrame(() => scrollToBottom(silent ? 'smooth' : 'auto'));
-        }
+    if (debouncedSearch || tierFilter !== 'ALL') return;
+    void getCachedValue<{ data: ClientChatItem[]; total: number; hasMore: boolean }>(
+      'wt:chat-list:ALL',
+    ).then((cached) => {
+      if (cached && !queryClient.getQueryData(chatListKey)) {
+        queryClient.setQueryData(chatListKey, cached);
       }
+    });
+  }, []);
 
+  const clients = [...(chatListData?.data || []), ...extraClients];
+  const totalClients = chatListData?.total ?? clients.length;
+  const hasMoreClients =
+    extraClients.length > 0 ? clients.length < totalClients : Boolean(chatListData?.hasMore);
+
+  useEffect(() => {
+    if (!selectedClient && clients.length > 0) {
+      setSelectedClient(clients[0]);
+    }
+  }, [clients.length, selectedClient]);
+
+  // Active Client Messages Query (0ms cache switch + IndexedDB)
+  const activeClientId = selectedClient?.id;
+  const {
+    data: msgData,
+    isFetching: loadingMessages,
+    refetch: refetchMessages,
+  } = useQuery<MessagesPayload>({
+    queryKey: ['messages', activeClientId],
+    enabled: Boolean(activeClientId),
+    staleTime: 60_000,
+    queryFn: async () => {
+      const res = await apiClient.get<MessagesPayload>(
+        `/clients/${activeClientId}/messages`,
+        { params: { limit: 50 } },
+      );
+      const payload: MessagesPayload = {
+        messages: res.data?.messages || [],
+        hasMore: Boolean(res.data?.hasMore),
+        windowOpen: Boolean(res.data?.windowOpen),
+        windowExpiresAt: res.data?.windowExpiresAt || null,
+      };
       setLastSyncedAt(
         new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
       );
-      if (clientRes?.data?.id) {
-        setSelectedClient((prev) => (prev ? { ...prev, ...clientRes.data } : clientRes.data));
+      if (activeClientId) {
+        void setCachedValue(`wt:msgs:${activeClientId}`, payload);
       }
-    } catch (err: any) {
-      if (!silent) toast.error('Failed to load chat history', err.message);
-    } finally {
-      if (!silent) setLoadingMessages(false);
+      return payload;
+    },
+  });
+
+  // Hydrate messages from IndexedDB on chat switch for 0ms cold render
+  useEffect(() => {
+    if (!activeClientId) return;
+    if (!queryClient.getQueryData(['messages', activeClientId])) {
+      void getCachedValue<MessagesPayload>(`wt:msgs:${activeClientId}`).then((cached) => {
+        if (cached && !queryClient.getQueryData(['messages', activeClientId])) {
+          queryClient.setQueryData(['messages', activeClientId], cached);
+        }
+      });
     }
+  }, [activeClientId, queryClient]);
+
+  const messages = msgData?.messages || [];
+  const hasMoreMessages = Boolean(msgData?.hasMore);
+  const windowOpen = Boolean(msgData?.windowOpen);
+  const windowExpiresAt = msgData?.windowExpiresAt || null;
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    chatEndRef.current?.scrollIntoView({ behavior });
   }, []);
 
+  const isNearBottom = useCallback(() => {
+    const el = threadContainerRef.current;
+    if (!el) return true;
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+  }, []);
+
+  // Scroll anchoring on prepend + initial jump to bottom on chat switch
+  useLayoutEffect(() => {
+    const el = threadContainerRef.current;
+    if (!el) return;
+    if (prependAnchorRef.current) {
+      const { prevHeight, prevTop } = prependAnchorRef.current;
+      el.scrollTop = el.scrollHeight - prevHeight + prevTop;
+      prependAnchorRef.current = null;
+    }
+  }, [messages.length]);
+
+  useEffect(() => {
+    if (activeClientId) {
+      requestAnimationFrame(() => scrollToBottom('auto'));
+    }
+  }, [activeClientId, scrollToBottom]);
+
+  // Real-time SSE patching React Query cache directly
+  useEffect(() => {
+    const token = useAuthStore.getState().accessToken;
+    const base = apiClient.defaults.baseURL || '';
+    if (!token || !base) return;
+
+    const es = new EventSource(`${base}/clients/events?token=${encodeURIComponent(token)}`);
+    es.onopen = () => {
+      sseConnectedRef.current = true;
+    };
+    es.onerror = () => {
+      sseConnectedRef.current = false;
+    };
+    es.onmessage = (ev) => {
+      try {
+        const evt = JSON.parse(ev.data);
+        if (evt.type === 'ping') return;
+
+        if (evt.type === 'message:new' && evt.message && evt.clientId) {
+          const m = evt.message as ClientMessageItem;
+          const activeId = selectedClientRef.current?.id;
+
+          queryClient.setQueryData<MessagesPayload>(['messages', evt.clientId], (old) => {
+            if (!old) return old;
+            const exists = old.messages.some(
+              (x) => x.id === m.id || (m.wamid && x.wamid === m.wamid),
+            );
+            if (exists) return old;
+            return {
+              ...old,
+              messages: [...old.messages, m],
+              windowOpen: m.direction === 'inbound' ? true : old.windowOpen,
+              windowExpiresAt:
+                m.direction === 'inbound'
+                  ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+                  : old.windowExpiresAt,
+            };
+          });
+
+          if (evt.clientId === activeId && isNearBottom()) {
+            requestAnimationFrame(() => scrollToBottom('smooth'));
+          }
+
+          queryClient.setQueryData<{ data: ClientChatItem[]; total: number; hasMore: boolean }>(
+            chatListKey,
+            (old) => {
+              if (!old) return old;
+              const idx = old.data.findIndex((c) => c.id === evt.clientId);
+              if (idx === -1) return old;
+              const target = old.data[idx];
+              const updated: ClientChatItem = {
+                ...target,
+                lastMessage: m.body || (m.filename ? `📎 ${m.filename}` : '📎 Media'),
+                lastMessageAt: m.timestamp,
+                lastMessageDirection: m.direction,
+                lastMessageStatus: m.status,
+                unreadCount:
+                  m.direction === 'inbound' && evt.clientId !== activeId
+                    ? (target.unreadCount || 0) + 1
+                    : target.unreadCount || 0,
+              };
+              return {
+                ...old,
+                data: [updated, ...old.data.filter((_, i) => i !== idx)],
+              };
+            },
+          );
+        } else if (evt.type === 'message:status' && evt.clientId && evt.status) {
+          const patchMsg = evt.message as Partial<ClientMessageItem> | undefined;
+          queryClient.setQueryData<MessagesPayload>(['messages', evt.clientId], (old) => {
+            if (!old) return old;
+            return {
+              ...old,
+              messages: old.messages.map((m) => {
+                if (patchMsg?.id && m.id === patchMsg.id) {
+                  return { ...m, ...patchMsg };
+                }
+                if (evt.wamid && m.wamid === evt.wamid) {
+                  return { ...m, status: evt.status };
+                }
+                return m;
+              }),
+            };
+          });
+
+          queryClient.setQueryData<{ data: ClientChatItem[]; total: number; hasMore: boolean }>(
+            chatListKey,
+            (old) => {
+              if (!old) return old;
+              return {
+                ...old,
+                data: old.data.map((c) =>
+                  c.id === evt.clientId ? { ...c, lastMessageStatus: evt.status } : c,
+                ),
+              };
+            },
+          );
+        } else if (evt.type === 'consent:updated' && evt.clientId && evt.communicationConsent) {
+          const nextConsent = evt.communicationConsent as ClientChatItem['communicationConsent'];
+          queryClient.setQueryData<{ data: ClientChatItem[]; total: number; hasMore: boolean }>(
+            chatListKey,
+            (old) => {
+              if (!old) return old;
+              return {
+                ...old,
+                data: old.data.map((c) =>
+                  c.id === evt.clientId ? { ...c, communicationConsent: nextConsent } : c,
+                ),
+              };
+            },
+          );
+          if (selectedClientRef.current?.id === evt.clientId) {
+            setSelectedClient((prev) =>
+              prev && prev.id === evt.clientId
+                ? { ...prev, communicationConsent: nextConsent }
+                : prev,
+            );
+          }
+        }
+      } catch {
+        // ignore malformed SSE frame
+      }
+    };
+
+    return () => {
+      sseConnectedRef.current = false;
+      es.close();
+    };
+  }, [queryClient, chatListKey, isNearBottom, scrollToBottom]);
+
+  // Fallback poll only when SSE is disconnected
+  useEffect(() => {
+    if (!activeClientId) return;
+    const interval = setInterval(() => {
+      if (!document.hidden && !sseConnectedRef.current) {
+        void refetchMessages();
+      }
+    }, 30_000);
+    return () => clearInterval(interval);
+  }, [activeClientId, refetchMessages]);
+
   const loadOlderMessages = async () => {
-    if (!selectedClient || messages.length === 0 || loadingOlder) return;
+    if (!activeClientId || messages.length === 0 || loadingOlder) return;
+    const el = threadContainerRef.current;
+    if (el) {
+      prependAnchorRef.current = { prevHeight: el.scrollHeight, prevTop: el.scrollTop };
+    }
     try {
       setLoadingOlder(true);
       const oldestTs = messages[0].timestamp;
-      const res = await apiClient.get<{
-        messages: ClientMessageItem[];
-        hasMore?: boolean;
-      }>(`/clients/${selectedClient.id}/messages`, {
-        params: { limit: 50, before: oldestTs },
-      });
+      const res = await apiClient.get<{ messages: ClientMessageItem[]; hasMore?: boolean }>(
+        `/clients/${activeClientId}/messages`,
+        { params: { limit: 50, before: oldestTs } },
+      );
       const older = res.data?.messages || [];
-      if (older.length > 0) {
-        setMessages((prev) => [...older, ...prev]);
-      }
-      setHasMoreMessages(Boolean(res.data?.hasMore));
+      queryClient.setQueryData<MessagesPayload>(['messages', activeClientId], (old) =>
+        old
+          ? {
+              ...old,
+              messages: [...older, ...old.messages],
+              hasMore: Boolean(res.data?.hasMore),
+            }
+          : old,
+      );
     } catch (err: any) {
+      prependAnchorRef.current = null;
       toast.error('Failed to load older messages', err.message);
     } finally {
       setLoadingOlder(false);
     }
   };
 
-  const handleManualRefresh = async () => {
-    if (!selectedClient) return;
-    await Promise.all([fetchMessages(selectedClient.id, false), fetchChatList(1, false)]);
-    toast.success('Chat Synced', `Latest Meta delivery ticks & replies loaded for ${selectedClient.fullName}`);
+  const loadMoreClients = async () => {
+    if (loadingMoreClients) return;
+    try {
+      setLoadingMoreClients(true);
+      const nextPage = clientPage + 1;
+      const params: Record<string, any> = { page: nextPage, limit: 40, filter: tierFilter };
+      if (debouncedSearch) params.q = debouncedSearch;
+      const res = await apiClient.get<{ data: ClientChatItem[] }>('/clients/chats', { params });
+      setExtraClients((prev) => [...prev, ...(res.data?.data || [])]);
+      setClientPage(nextPage);
+    } catch (err: any) {
+      toast.error('Failed to load more clients', err.message);
+    } finally {
+      setLoadingMoreClients(false);
+    }
   };
 
-  useEffect(() => {
-    if (!selectedClient) return;
-    lastSignatureRef.current = '';
-    fetchMessages(selectedClient.id, false);
-    const interval = setInterval(() => {
-      fetchMessages(selectedClient.id, true);
-      fetchChatList(1, false, true);
-    }, 5000);
-    return () => clearInterval(interval);
-  }, [selectedClient?.id, fetchMessages, fetchChatList]);
-
-  const openTemplatePicker = async () => {
-    setShowWindowModal(false);
-    setShowTemplatePicker(true);
-    try {
-      setLoadingTemplates(true);
+  // Approved Templates Query (cached)
+  const { data: approvedTemplates = [], isFetching: loadingTemplates } = useQuery<
+    ApprovedTemplateItem[]
+  >({
+    queryKey: ['approved-templates'],
+    enabled: showTemplatePicker,
+    staleTime: 60_000,
+    queryFn: async () => {
       const res = await apiClient.get('/templates', { params: { status: 'APPROVED', limit: 100 } });
       const raw = Array.isArray(res.data) ? res.data : res.data?.data || [];
-      const mapped: ApprovedTemplateItem[] = raw.map((t: any) => {
+      return raw.map((t: any) => {
         const v = t.versions?.[0];
         return {
           id: t.id,
@@ -513,20 +502,128 @@ export const CustomMessagesPage: React.FC = () => {
           category: t.category,
           language: t.language || 'en',
           body: v?.bodyText || t.body || '',
-          headline: v?.headerText || t.headline || null,
-          headerMediaUrl: (v?.variableSchema as any)?.headerMediaUrl || t.headerMediaUrl || null,
         };
       });
-      setApprovedTemplates(mapped);
-      if (mapped.length > 0 && !selectedTemplateId) {
-        setSelectedTemplateId(mapped[0].id);
-      }
-    } catch (err: any) {
-      toast.error('Failed to load templates', err.message);
-    } finally {
-      setLoadingTemplates(false);
+    },
+  });
+
+  useEffect(() => {
+    if (approvedTemplates.length > 0 && !selectedTemplateId) {
+      setSelectedTemplateId(approvedTemplates[0].id);
     }
-  };
+  }, [approvedTemplates, selectedTemplateId]);
+
+  // 0ms Optimistic Send (Text & Background Media Upload)
+  const handleSend = useCallback(
+    async (text: string, attachment: PendingAttachment | null) => {
+      const targetClient = selectedClientRef.current;
+      if (!targetClient) return;
+
+      const tempId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const nowIso = new Date().toISOString();
+
+      const optimisticMsg: ClientMessageItem = {
+        id: tempId,
+        type: 'custom',
+        direction: 'outbound',
+        body: text || (attachment ? `📎 ${attachment.filename}` : '📎 Media'),
+        mediaUrl: attachment?.localUrl,
+        mediaType: attachment?.mediaType,
+        filename: attachment?.filename,
+        status: 'QUEUED',
+        timestamp: nowIso,
+      };
+
+      queryClient.setQueryData<MessagesPayload>(['messages', targetClient.id], (old) => ({
+        messages: [...(old?.messages || []), optimisticMsg],
+        hasMore: old?.hasMore ?? false,
+        windowOpen: old?.windowOpen ?? false,
+        windowExpiresAt: old?.windowExpiresAt ?? null,
+      }));
+      requestAnimationFrame(() => scrollToBottom('smooth'));
+
+      queryClient.setQueryData<{ data: ClientChatItem[]; total: number; hasMore: boolean }>(
+        chatListKey,
+        (old) => {
+          if (!old) return old;
+          const idx = old.data.findIndex((c) => c.id === targetClient.id);
+          if (idx === -1) return old;
+          const updated: ClientChatItem = {
+            ...old.data[idx],
+            lastMessage: optimisticMsg.body,
+            lastMessageAt: nowIso,
+            lastMessageDirection: 'outbound',
+            lastMessageStatus: 'QUEUED',
+          };
+          return { ...old, data: [updated, ...old.data.filter((_, i) => i !== idx)] };
+        },
+      );
+
+      try {
+        let uploadedMedia: { url: string; mediaType: 'image' | 'document'; filename: string } | null =
+          null;
+        if (attachment) {
+          const fd = new FormData();
+          fd.append('file', attachment.file);
+          const upRes = await apiClient.post<{
+            url: string;
+            mediaType: 'image' | 'document';
+            filename: string;
+          }>('/clients/chat-media', fd, {
+            headers: { 'Content-Type': 'multipart/form-data' },
+          });
+          uploadedMedia = upRes.data;
+        }
+
+        const payload: Record<string, any> = {};
+        if (text) payload.message = text;
+        if (uploadedMedia) {
+          payload.mediaUrl = uploadedMedia.url;
+          payload.mediaType = uploadedMedia.mediaType;
+          if (uploadedMedia.mediaType === 'document') {
+            payload.filename = uploadedMedia.filename;
+          }
+        }
+
+        const res = await apiClient.post<{
+          success: boolean;
+          item: ClientMessageItem;
+        }>(`/clients/${targetClient.id}/message`, payload);
+
+        if (res.data?.item) {
+          const serverItem = res.data.item;
+          queryClient.setQueryData<MessagesPayload>(['messages', targetClient.id], (old) => {
+            if (!old) return old;
+            const exists = old.messages.some((m) => m.id === serverItem.id);
+            return {
+              ...old,
+              messages: exists
+                ? old.messages.filter((m) => m.id !== tempId)
+                : old.messages.map((m) => (m.id === tempId ? serverItem : m)),
+            };
+          });
+        }
+      } catch (err: any) {
+        const errMsg = err.response?.data?.message || err.message;
+        queryClient.setQueryData<MessagesPayload>(['messages', targetClient.id], (old) =>
+          old
+            ? {
+                ...old,
+                messages: old.messages.map((m) =>
+                  m.id === tempId ? { ...m, status: 'FAILED', errorMessage: errMsg } : m,
+                ),
+              }
+            : old,
+        );
+        toast.error('Send Failed', errMsg);
+      } finally {
+        if (attachment?.localUrl) {
+          setTimeout(() => URL.revokeObjectURL(attachment.localUrl), 10_000);
+        }
+      }
+    },
+    [queryClient, chatListKey, scrollToBottom],
+  );
 
   const handleSendApprovedTemplate = async () => {
     if (!selectedClient || !selectedTemplateId) return;
@@ -539,15 +636,17 @@ export const CustomMessagesPage: React.FC = () => {
       }>(`/clients/${selectedClient.id}/template`, { templateId: selectedTemplateId });
 
       if (res.data?.item) {
-        setMessages((prev) => [...prev, res.data.item]);
+        queryClient.setQueryData<MessagesPayload>(['messages', selectedClient.id], (old) =>
+          old ? { ...old, messages: [...old.messages, res.data.item] } : old,
+        );
         requestAnimationFrame(() => scrollToBottom('smooth'));
       }
       if (res.data?.success) {
         toast.success('Template Dispatched', `Approved template sent to ${selectedClient.fullName}`);
         setShowTemplatePicker(false);
-        fetchChatList(1, false);
+        void refetchChats();
       } else {
-        toast.error('Template Delivery Notice', res.data?.errorMessage || 'Unable to deliver template');
+        toast.error('Template Delivery Notice', res.data?.errorMessage || 'Unable to deliver');
       }
     } catch (err: any) {
       toast.error('Template Send Failed', err.response?.data?.message || err.message);
@@ -556,86 +655,69 @@ export const CustomMessagesPage: React.FC = () => {
     }
   };
 
-  const handleSend = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!selectedClient) return;
-    const text = draft.trim();
-    if (!text && !attachUrl.trim()) return;
-
-    try {
-      setSending(true);
-      const payload: Record<string, any> = {};
-      if (text) payload.message = text;
-      if (attachUrl.trim()) {
-        payload.mediaUrl = attachUrl.trim();
-        payload.mediaType = attachType;
-        if (attachType === 'document' && attachFilename.trim()) {
-          payload.filename = attachFilename.trim();
+  const handleRetry = useCallback(
+    async (m: ClientMessageItem) => {
+      const target = selectedClientRef.current;
+      if (!target || retryingId === m.id) return;
+      try {
+        setRetryingId(m.id);
+        const payload: Record<string, any> = { message: m.body };
+        if (m.mediaUrl && m.mediaType && !m.mediaUrl.startsWith('blob:')) {
+          payload.mediaUrl = m.mediaUrl;
+          payload.mediaType = m.mediaType;
+          if (m.filename) payload.filename = m.filename;
         }
+        const res = await apiClient.post<{ item: ClientMessageItem }>(
+          `/clients/${target.id}/message`,
+          payload,
+        );
+        if (res.data?.item) {
+          queryClient.setQueryData<MessagesPayload>(['messages', target.id], (old) =>
+            old ? { ...old, messages: [...old.messages, res.data.item] } : old,
+          );
+          requestAnimationFrame(() => scrollToBottom('smooth'));
+        }
+      } catch (err: any) {
+        toast.error('Retry Failed', err.response?.data?.message || err.message);
+      } finally {
+        setRetryingId(null);
       }
+    },
+    [retryingId, queryClient, scrollToBottom],
+  );
 
-      const res = await apiClient.post<{
-        success: boolean;
-        errorMessage?: string;
-        item: ClientMessageItem;
-      }>(`/clients/${selectedClient.id}/message`, payload);
+  const handleSelectClient = useCallback(
+    (c: ClientChatItem) => {
+      setSelectedClient({ ...c, unreadCount: 0 });
+      queryClient.setQueryData<{ data: ClientChatItem[]; total: number; hasMore: boolean }>(
+        chatListKey,
+        (old) =>
+          old
+            ? {
+                ...old,
+                data: old.data.map((item) =>
+                  item.id === c.id ? { ...item, unreadCount: 0 } : item,
+                ),
+              }
+            : old,
+      );
+    },
+    [queryClient, chatListKey],
+  );
 
-      if (res.data?.item) {
-        setMessages((prev) => [...prev, res.data.item]);
-        requestAnimationFrame(() => scrollToBottom('smooth'));
-      }
-      setDraft('');
-      setAttachUrl('');
-      setAttachFilename('');
-      setShowAttachModal(false);
-      fetchChatList(1, false);
-
-      if (!res.data?.success) {
-        toast.error('Delivery Notice', res.data?.errorMessage || 'Message queued with warning');
-      }
-    } catch (err: any) {
-      toast.error('Send Failed', err.response?.data?.message || err.message);
-    } finally {
-      setSending(false);
+  const handleManualRefresh = async () => {
+    await Promise.all([refetchMessages(), refetchChats()]);
+    if (selectedClient) {
+      toast.success('Chat Synced', `Latest Meta ticks & replies loaded for ${selectedClient.fullName}`);
     }
   };
-
-  const handleRetry = useCallback(async (m: ClientMessageItem) => {
-    if (!selectedClient || retryingId === m.id) return;
-    try {
-      setRetryingId(m.id);
-      const payload: Record<string, any> = { message: m.body };
-      if (m.mediaUrl && m.mediaType) {
-        payload.mediaUrl = m.mediaUrl;
-        payload.mediaType = m.mediaType;
-        if (m.filename) payload.filename = m.filename;
-      }
-      const res = await apiClient.post<{ success: boolean; errorMessage?: string; item: ClientMessageItem }>(
-        `/clients/${selectedClient.id}/message`,
-        payload,
-      );
-      if (res.data?.item) {
-        setMessages((prev) => [...prev, res.data.item]);
-        requestAnimationFrame(() => scrollToBottom('smooth'));
-      }
-      if (res.data?.success) {
-        toast.success('Message Resent', 'Delivered to WhatsApp');
-      } else {
-        toast.error('Retry Failed', res.data?.errorMessage || 'Still unable to send');
-      }
-    } catch (err: any) {
-      toast.error('Retry Failed', err.response?.data?.message || err.message);
-    } finally {
-      setRetryingId(null);
-    }
-  }, [selectedClient, retryingId]);
 
   const selectedTemplateObj = approvedTemplates.find((t) => t.id === selectedTemplateId);
 
   return (
     <ErrorBoundary>
       <div className="h-[calc(100vh-7.5rem)] flex rounded-[24px] overflow-hidden border border-black/[0.06] dark:border-white/[0.08] bg-white dark:bg-[#111B21] shadow-apple-card dark:shadow-apple-card-dark">
-        {/* LEFT PANE: WhatsApp Business Recency-Sorted Sidebar */}
+        {/* LEFT PANE: WhatsApp Business Sidebar */}
         <div className="w-80 sm:w-96 flex flex-col border-r border-black/[0.06] dark:border-white/[0.08] bg-white dark:bg-[#111B21]">
           <div className="p-4 border-b border-black/[0.06] dark:border-white/[0.08] space-y-3 apple-glass-subtle">
             <div className="flex items-center justify-between">
@@ -649,7 +731,7 @@ export const CustomMessagesPage: React.FC = () => {
                 </span>
                 <button
                   type="button"
-                  onClick={() => fetchChatList(1, false)}
+                  onClick={() => void refetchChats()}
                   disabled={loadingClients}
                   className="p-1.5 rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.08] text-slate-500 dark:text-slate-300 transition-all active:scale-95 cursor-pointer"
                   title="Reload chat list"
@@ -663,15 +745,22 @@ export const CustomMessagesPage: React.FC = () => {
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                value={searchInput}
+                onChange={(e) => {
+                  setSearchInput(e.target.value);
+                  setExtraClients([]);
+                  setClientPage(1);
+                }}
                 placeholder="Search name or +91 number..."
                 className="w-full pl-9 pr-8 py-2 text-xs rounded-full bg-black/[0.03] dark:bg-white/[0.05] border border-black/[0.06] dark:border-white/[0.08] text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30"
               />
-              {search && (
+              {searchInput && (
                 <button
                   type="button"
-                  onClick={() => setSearch('')}
+                  onClick={() => {
+                    setSearchInput('');
+                    setExtraClients([]);
+                  }}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                   title="Clear search"
                 >
@@ -685,7 +774,11 @@ export const CustomMessagesPage: React.FC = () => {
                 <button
                   key={t}
                   type="button"
-                  onClick={() => setTierFilter(t)}
+                  onClick={() => {
+                    setTierFilter(t);
+                    setExtraClients([]);
+                    setClientPage(1);
+                  }}
                   className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-all active:scale-[0.97] cursor-pointer ${
                     tierFilter === t
                       ? 'bg-[#0071E3] text-white shadow-xs'
@@ -705,74 +798,25 @@ export const CustomMessagesPage: React.FC = () => {
               <div className="p-6 text-center text-xs text-slate-400">No matching clients found.</div>
             ) : (
               <>
-                {clients.map((c) => {
-                  const active = selectedClient?.id === c.id;
-                  const consentColor =
-                    c.communicationConsent === 'OPTED_IN'
-                      ? 'bg-emerald-500'
-                      : c.communicationConsent === 'OPTED_OUT'
-                      ? 'bg-rose-500'
-                      : 'bg-amber-400';
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedClient({ ...c, unreadCount: 0 });
-                        setClients((prev) =>
-                          prev.map((item) =>
-                            item.id === c.id ? { ...item, unreadCount: 0 } : item,
-                          ),
-                        );
-                      }}
-                      className={`w-full text-left px-4 py-3 flex items-center gap-3 transition-all cursor-pointer ${
-                        active
-                          ? 'bg-[#0071E3]/10 dark:bg-white/[0.09] border-l-2 border-[#0071E3]'
-                          : 'hover:bg-black/[0.02] dark:hover:bg-white/[0.04]'
-                      }`}
-                    >
-                      <div className="relative w-10 h-10 rounded-full bg-[#00A884]/15 text-[#00A884] font-bold text-sm flex items-center justify-center shrink-0">
-                        {c.fullName.slice(0, 2).toUpperCase()}
-                        <span
-                          className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-white dark:ring-[#111B21] ${consentColor}`}
-                          title={`Consent: ${c.communicationConsent}`}
-                        />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-1.5">
-                          <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                            {c.fullName}
-                          </p>
-                          <span className="text-[10.5px] text-slate-400 font-mono shrink-0">
-                            {c.lastMessageAt ? formatSidebarTime(c.lastMessageAt) : c.categoryTier}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-1 mt-0.5">
-                          <div className="flex items-center gap-1 min-w-0">
-                            {c.lastMessageDirection === 'outbound' && renderTicks(c.lastMessageStatus)}
-                            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                              {c.lastMessage || c.whatsappNumber}
-                            </p>
-                          </div>
-                          {(c.unreadCount || 0) > 0 && c.id !== selectedClient?.id && (
-                            <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-[#00A884] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
-                              {c.unreadCount}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
+                {clients.map((c) => (
+                  <SidebarChatRow
+                    key={c.id}
+                    c={c}
+                    active={selectedClient?.id === c.id}
+                    onSelect={handleSelectClient}
+                  />
+                ))}
                 {hasMoreClients && (
                   <div className="p-3 text-center">
                     <button
                       type="button"
                       disabled={loadingMoreClients}
-                      onClick={() => fetchChatList(clientPage + 1, true)}
+                      onClick={loadMoreClients}
                       className="apple-btn-secondary w-full cursor-pointer disabled:opacity-50"
                     >
-                      {loadingMoreClients ? 'Loading...' : `Load More Clients (${clients.length}/${totalClients})`}
+                      {loadingMoreClients
+                        ? 'Loading...'
+                        : `Load More Clients (${clients.length}/${totalClients})`}
                     </button>
                   </div>
                 )}
@@ -782,7 +826,7 @@ export const CustomMessagesPage: React.FC = () => {
         </div>
 
         {/* RIGHT PANE: WhatsApp Business Chat Window */}
-        <div className="flex-1 flex flex-col bg-[#EFEAE2] dark:bg-[#0B141A]">
+        <div className="flex-1 flex flex-col bg-[#EFEAE2] dark:bg-[#0B141A] relative">
           {!selectedClient ? (
             <div className="flex-1 flex flex-col items-center justify-center text-slate-400 p-8 text-center">
               <MessageSquare className="w-12 h-12 mb-3 opacity-30" />
@@ -790,7 +834,7 @@ export const CustomMessagesPage: React.FC = () => {
             </div>
           ) : (
             <>
-              {/* Apple HIG Vibrancy Chat Header */}
+              {/* Header */}
               <div className="px-5 py-3 apple-glass border-b border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#00A884] to-[#008f6f] text-white font-bold text-sm flex items-center justify-center shrink-0 shadow-xs">
@@ -801,7 +845,15 @@ export const CustomMessagesPage: React.FC = () => {
                       <h3 className="text-sm font-bold tracking-[-0.015em] text-slate-900 dark:text-white truncate">
                         {selectedClient.fullName}
                       </h3>
-                      <Badge variant={selectedClient.communicationConsent === 'OPTED_IN' ? 'success' : 'danger'}>
+                      <Badge
+                        variant={
+                          selectedClient.communicationConsent === 'OPTED_IN'
+                            ? 'success'
+                            : selectedClient.communicationConsent === 'OPTED_OUT'
+                              ? 'danger'
+                              : 'warning'
+                        }
+                      >
                         {selectedClient.communicationConsent}
                       </Badge>
                     </div>
@@ -827,7 +879,6 @@ export const CustomMessagesPage: React.FC = () => {
                         ? 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
                         : 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border-amber-500/30'
                     }`}
-                    title="Click to view Meta 24h Customer Service Window rules"
                   >
                     <Clock className="w-3.5 h-3.5" />
                     {windowOpen
@@ -837,9 +888,18 @@ export const CustomMessagesPage: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={openTemplatePicker}
-                    className={windowOpen ? 'apple-btn-secondary flex items-center gap-1.5' : 'apple-btn-primary flex items-center gap-1.5'}
-                    title="Send a Meta-approved WhatsApp template"
+                    disabled={selectedClient.communicationConsent === 'OPTED_OUT'}
+                    onClick={() => setShowTemplatePicker(true)}
+                    className={`${
+                      windowOpen
+                        ? 'apple-btn-secondary flex items-center gap-1.5'
+                        : 'apple-btn-primary flex items-center gap-1.5'
+                    } disabled:opacity-40 disabled:cursor-not-allowed`}
+                    title={
+                      selectedClient.communicationConsent === 'OPTED_OUT'
+                        ? 'Client opted out (STOP) — template dispatch blocked'
+                        : 'Send Approved Template'
+                    }
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     <span className="hidden sm:inline">Send Template</span>
@@ -857,8 +917,12 @@ export const CustomMessagesPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Unified Chronological Timeline with Date Dividers */}
-              <div ref={threadContainerRef} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-2.5">
+              {/* Message Thread */}
+              <div
+                ref={threadContainerRef}
+                onScroll={() => setShowJumpToBottom(!isNearBottom())}
+                className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-2.5 [overflow-anchor:auto]"
+              >
                 {hasMoreMessages && (
                   <div className="text-center pb-2">
                     <button
@@ -883,10 +947,9 @@ export const CustomMessagesPage: React.FC = () => {
                   messages.map((m, idx) => {
                     const currentDay = formatDateDivider(m.timestamp);
                     const prevDay = idx > 0 ? formatDateDivider(messages[idx - 1].timestamp) : null;
-                    const showDivider = currentDay !== prevDay;
                     return (
                       <React.Fragment key={m.id}>
-                        {showDivider && (
+                        {currentDay !== prevDay && (
                           <div className="flex justify-center my-3">
                             <span className="px-3 py-1 rounded-full apple-glass text-[11px] font-semibold text-slate-600 dark:text-slate-300 shadow-xs">
                               {currentDay}
@@ -906,141 +969,29 @@ export const CustomMessagesPage: React.FC = () => {
                 <div ref={chatEndRef} />
               </div>
 
-              {/* Quick Replies Bar */}
-              {showQuickReplies && (
-                <div className="px-4 py-2.5 apple-glass border-t border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 overflow-x-auto">
-                    {QUICK_REPLIES.map((qr) => (
-                      <button
-                        key={qr.label}
-                        type="button"
-                        onClick={() => {
-                          setDraft(qr.text.replace(/\{\{name\}\}/g, selectedClient.fullName));
-                          setShowQuickReplies(false);
-                        }}
-                        className="apple-btn-secondary !px-3 !py-1.5 whitespace-nowrap cursor-pointer"
-                      >
-                        {qr.label}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowQuickReplies(false)}
-                    className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-slate-400 cursor-pointer shrink-0"
-                    title="Close Quick Replies"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+              {showJumpToBottom && (
+                <button
+                  type="button"
+                  onClick={() => scrollToBottom('smooth')}
+                  className="absolute bottom-20 right-6 p-2.5 rounded-full apple-glass shadow-lg text-slate-700 dark:text-white hover:scale-105 transition-transform cursor-pointer"
+                  title="Jump to latest messages"
+                >
+                  <ChevronDown className="w-4 h-4" />
+                </button>
               )}
 
-              {/* Local Disk Attachment Preview Bar */}
-              {showAttachModal && attachUrl && (
-                <div className="px-4 py-2.5 apple-glass border-t border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    {attachType === 'image' ? (
-                      <img
-                        src={attachUrl}
-                        alt={attachFilename}
-                        className="w-10 h-10 rounded-xl object-cover border border-black/10 dark:border-white/10"
-                      />
-                    ) : (
-                      <div className="w-10 h-10 rounded-xl bg-rose-500/10 flex items-center justify-center">
-                        <FileText className="w-5 h-5 text-rose-500" />
-                      </div>
-                    )}
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                        {attachFilename}
-                      </p>
-                      <p className="text-[11px] text-slate-400">
-                        Ready to send ({attachType === 'image' ? 'Photo' : 'Document'})
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowAttachModal(false);
-                      setAttachUrl('');
-                      setAttachFilename('');
-                    }}
-                    className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-slate-400 hover:text-slate-600 cursor-pointer"
-                    title="Remove attachment"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*,.pdf,.doc,.docx,.xls,.xlsx"
-                onChange={handleFileSelect}
-                className="hidden"
+              <ChatComposer
+                clientName={selectedClient.fullName}
+                communicationConsent={selectedClient.communicationConsent}
+                windowOpen={windowOpen}
+                onOpenTemplatePicker={() => setShowTemplatePicker(true)}
+                onSend={handleSend}
               />
-
-              {/* Apple HIG Composer */}
-              <form
-                onSubmit={handleSend}
-                className="px-4 py-3 apple-glass border-t border-black/[0.06] dark:border-white/[0.08] flex items-center gap-2"
-              >
-                <button
-                  type="button"
-                  onClick={() => setShowQuickReplies((v) => !v)}
-                  className={`p-2 rounded-full transition-all active:scale-95 cursor-pointer ${
-                    showQuickReplies
-                      ? 'bg-[#0071E3] text-white'
-                      : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.08] text-slate-500 dark:text-slate-300'
-                  }`}
-                  title="Quick Replies"
-                >
-                  <Zap className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={openTemplatePicker}
-                  className="p-2 rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.08] text-slate-500 dark:text-slate-300 transition-all active:scale-95 cursor-pointer"
-                  title="Send Approved Template"
-                >
-                  <Sparkles className="w-4 h-4 text-amber-500" />
-                </button>
-                <button
-                  type="button"
-                  disabled={uploadingMedia}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="p-2 rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.08] text-slate-500 dark:text-slate-300 transition-all active:scale-95 cursor-pointer disabled:opacity-50"
-                  title="Attach Photo or Document from Computer"
-                >
-                  <Paperclip className={`w-4 h-4 ${uploadingMedia ? 'animate-pulse text-[#00A884]' : ''}`} />
-                </button>
-                <input
-                  type="text"
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  placeholder={
-                    windowOpen
-                      ? 'Type a free-form message...'
-                      : '24h window closed — type a message or use Send Template...'
-                  }
-                  className="flex-1 px-4 py-2 rounded-full text-sm bg-black/[0.03] dark:bg-white/[0.06] text-slate-900 dark:text-white border border-black/[0.06] dark:border-white/[0.08] focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30"
-                />
-                <button
-                  type="submit"
-                  disabled={sending || (!draft.trim() && !attachUrl.trim())}
-                  className="p-2.5 rounded-full bg-gradient-to-b from-[#00A884] to-[#008f6f] hover:brightness-110 text-white disabled:opacity-40 transition-all active:scale-95 shadow-sm cursor-pointer"
-                  title="Send Message"
-                >
-                  <Send className="w-4 h-4" />
-                </button>
-              </form>
             </>
           )}
         </div>
 
-        {/* Meta 24h Customer Service Window Modal */}
+        {/* Meta 24h Window Modal */}
         <Modal
           isOpen={showWindowModal}
           onClose={() => setShowWindowModal(false)}
@@ -1063,12 +1014,11 @@ export const CustomMessagesPage: React.FC = () => {
                 </p>
                 <p className="text-xs mt-1 opacity-90">
                   {windowOpen && windowExpiresAt
-                    ? `Client replied recently. Free-form text and media messages are open until ${new Date(windowExpiresAt).toLocaleString()}.`
-                    : 'No inbound reply from this client in the last 24 hours. Meta Cloud API requires a pre-approved Template message to re-engage and open a new 24h window.'}
+                    ? `Free-form text and media messages are open until ${new Date(windowExpiresAt).toLocaleString()}.`
+                    : 'No inbound reply in the last 24 hours. Meta Cloud API requires a pre-approved Template message to re-engage.'}
                 </p>
               </div>
             </div>
-
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
                 type="button"
@@ -1079,7 +1029,10 @@ export const CustomMessagesPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={openTemplatePicker}
+                onClick={() => {
+                  setShowWindowModal(false);
+                  setShowTemplatePicker(true);
+                }}
                 className="apple-btn-primary flex items-center gap-1.5 cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5" />
@@ -1089,7 +1042,7 @@ export const CustomMessagesPage: React.FC = () => {
           </div>
         </Modal>
 
-        {/* Send Approved Template Modal (1-on-1) */}
+        {/* Send Approved Template Modal */}
         <Modal
           isOpen={showTemplatePicker}
           onClose={() => setShowTemplatePicker(false)}
@@ -1103,7 +1056,9 @@ export const CustomMessagesPage: React.FC = () => {
         >
           <div className="space-y-4">
             {loadingTemplates ? (
-              <div className="py-8 text-center text-xs text-slate-400">Loading approved templates...</div>
+              <div className="py-8 text-center text-xs text-slate-400">
+                Loading approved templates...
+              </div>
             ) : approvedTemplates.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                 No approved templates available. Create and approve a template first.
@@ -1136,7 +1091,6 @@ export const CustomMessagesPage: React.FC = () => {
                     </button>
                   ))}
                 </div>
-
                 {selectedTemplateObj && selectedClient && (
                   <div className="p-3.5 rounded-2xl bg-[#EFEAE2] dark:bg-[#0B141A] border border-black/[0.06] dark:border-white/[0.08]">
                     <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
@@ -1149,7 +1103,6 @@ export const CustomMessagesPage: React.FC = () => {
                 )}
               </>
             )}
-
             <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-black/[0.06] dark:border-white/[0.08]">
               <button
                 type="button"
@@ -1171,13 +1124,16 @@ export const CustomMessagesPage: React.FC = () => {
           </div>
         </Modal>
 
-        {/* Image Lightbox with Close & Download CTAs */}
+        {/* Image Lightbox */}
         {lightboxUrl && (
           <div
             onClick={() => setLightboxUrl(null)}
             className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4"
           >
-            <div className="fixed top-4 right-4 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+            <div
+              className="fixed top-4 right-4 flex items-center gap-2"
+              onClick={(e) => e.stopPropagation()}
+            >
               <a
                 href={lightboxUrl}
                 download

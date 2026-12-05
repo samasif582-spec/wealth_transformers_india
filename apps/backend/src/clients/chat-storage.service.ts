@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 
@@ -26,16 +26,46 @@ export interface StoredChatMessage {
  * disk storage (e.g. Render Persistent Disk via CHAT_STORAGE_DIR) rather than PostgreSQL.
  */
 @Injectable()
-export class ChatStorageService {
+export class ChatStorageService implements OnModuleInit {
   private readonly logger = new Logger(ChatStorageService.name);
   private readonly baseDir: string;
   private readonly mediaDir: string;
+  private readonly clientLocks = new Map<string, Promise<void>>();
+  private lastMessagesCache: Map<
+    string,
+    { lastMessage: StoredChatMessage; unreadCount: number }
+  > | null = null;
+  private readonly wamidToClient = new Map<string, string>();
 
   constructor() {
     this.baseDir =
       process.env.CHAT_STORAGE_DIR ||
       path.resolve(process.cwd(), 'data', 'chats');
     this.mediaDir = path.join(this.baseDir, 'media');
+  }
+
+  async onModuleInit() {
+    await this.ensureDirs();
+  }
+
+  getMediaDir(): string {
+    return this.mediaDir;
+  }
+
+  private withClientLock<T>(clientId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.clientLocks.get(clientId) || Promise.resolve();
+    const next = prev.then(fn, fn);
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.clientLocks.set(clientId, tail);
+    tail.finally(() => {
+      if (this.clientLocks.get(clientId) === tail) {
+        this.clientLocks.delete(clientId);
+      }
+    });
+    return next;
   }
 
   private async ensureDirs(): Promise<void> {
@@ -59,9 +89,30 @@ export class ChatStorageService {
     }
   }
 
+  private updateCacheForClient(clientId: string, messages: StoredChatMessage[]) {
+    if (!this.lastMessagesCache) return;
+    if (messages.length === 0) {
+      this.lastMessagesCache.delete(clientId);
+      return;
+    }
+    const unreadCount = messages.filter(
+      (m) => m.direction === 'inbound' && !m.readAt,
+    ).length;
+    this.lastMessagesCache.set(clientId, {
+      lastMessage: messages[messages.length - 1],
+      unreadCount,
+    });
+    for (const m of messages) {
+      if (m.wamid) this.wamidToClient.set(m.wamid, clientId);
+    }
+  }
+
   async getLastMessagesMap(): Promise<
     Map<string, { lastMessage: StoredChatMessage; unreadCount: number }>
   > {
+    if (this.lastMessagesCache) {
+      return this.lastMessagesCache;
+    }
     const map = new Map<string, { lastMessage: StoredChatMessage; unreadCount: number }>();
     try {
       await this.ensureDirs();
@@ -82,6 +133,9 @@ export class ChatStorageService {
                   lastMessage: parsed[parsed.length - 1],
                   unreadCount,
                 });
+                for (const m of parsed as StoredChatMessage[]) {
+                  if (m.wamid) this.wamidToClient.set(m.wamid, clientId);
+                }
               }
             } catch {
               // ignore malformed file
@@ -91,31 +145,34 @@ export class ChatStorageService {
     } catch {
       // ignore dir read errors
     }
+    this.lastMessagesCache = map;
     return map;
   }
 
   async markInboundAsRead(clientId: string): Promise<void> {
-    try {
-      const existing = await this.getMessages(clientId);
-      let changed = false;
-      const now = new Date().toISOString();
-      for (const m of existing) {
-        if (m.direction === 'inbound' && !m.readAt) {
-          m.readAt = now;
-          changed = true;
+    return this.withClientLock(clientId, async () => {
+      try {
+        const existing = await this.getMessages(clientId);
+        let changed = false;
+        const now = new Date().toISOString();
+        for (const m of existing) {
+          if (m.direction === 'inbound' && !m.readAt) {
+            m.readAt = now;
+            changed = true;
+          }
         }
+        if (changed) {
+          await fs.writeFile(
+            this.getChatFilePath(clientId),
+            JSON.stringify(existing),
+            'utf-8',
+          );
+          this.updateCacheForClient(clientId, existing);
+        }
+      } catch {
+        // ignore read-receipt errors
       }
-      if (changed) {
-        await this.ensureDirs();
-        await fs.writeFile(
-          this.getChatFilePath(clientId),
-          JSON.stringify(existing, null, 2),
-          'utf-8',
-        );
-      }
-    } catch {
-      // ignore read-receipt errors
-    }
+    });
   }
 
   async removeCampaignMessages(
@@ -146,6 +203,7 @@ export class ChatStorageService {
               'utf-8',
             );
           }
+          this.updateCacheForClient(clientId, filtered);
         }
       } catch {
         // ignore individual file errors
@@ -158,48 +216,80 @@ export class ChatStorageService {
     clientId: string,
     message: StoredChatMessage,
   ): Promise<void> {
-    await this.ensureDirs();
-    const existing = await this.getMessages(clientId);
-    existing.push(message);
-    await fs.writeFile(
-      this.getChatFilePath(clientId),
-      JSON.stringify(existing, null, 2),
-      'utf-8',
-    );
+    return this.withClientLock(clientId, async () => {
+      await this.ensureDirs();
+      const existing = await this.getMessages(clientId);
+      existing.push(message);
+      await fs.writeFile(
+        this.getChatFilePath(clientId),
+        JSON.stringify(existing),
+        'utf-8',
+      );
+      this.updateCacheForClient(clientId, existing);
+    });
+  }
+
+  async updateMessageById(
+    clientId: string,
+    messageId: string,
+    patch: Partial<StoredChatMessage>,
+  ): Promise<StoredChatMessage | null> {
+    return this.withClientLock(clientId, async () => {
+      try {
+        const existing = await this.getMessages(clientId);
+        const idx = existing.findIndex((m) => m.id === messageId);
+        if (idx === -1) return null;
+        existing[idx] = { ...existing[idx], ...patch };
+        await fs.writeFile(
+          this.getChatFilePath(clientId),
+          JSON.stringify(existing),
+          'utf-8',
+        );
+        this.updateCacheForClient(clientId, existing);
+        return existing[idx];
+      } catch {
+        return null;
+      }
+    });
   }
 
   async updateMessageStatusByWamid(
     wamid: string,
     newStatus: string,
-  ): Promise<boolean> {
+  ): Promise<string | null> {
     try {
-      await this.ensureDirs();
-      const files = await fs.readdir(this.baseDir);
-      for (const file of files) {
-        if (!file.endsWith('.json')) continue;
-        const filePath = path.join(this.baseDir, file);
-        const raw = await fs.readFile(filePath, 'utf-8');
-        const messages: StoredChatMessage[] = JSON.parse(raw);
-        let updated = false;
-        for (const msg of messages) {
-          if (msg.wamid === wamid) {
-            msg.status = newStatus;
-            updated = true;
+      const cachedClientId = this.wamidToClient.get(wamid);
+      const targetFiles = cachedClientId
+        ? [`${cachedClientId}.json`]
+        : (await fs.readdir(this.baseDir)).filter((f) => f.endsWith('.json'));
+
+      for (const file of targetFiles) {
+        const clientId = file.slice(0, -5);
+        const hit = await this.withClientLock(clientId, async () => {
+          const filePath = path.join(this.baseDir, file);
+          const raw = await fs.readFile(filePath, 'utf-8').catch(() => null);
+          if (!raw) return false;
+          const messages: StoredChatMessage[] = JSON.parse(raw);
+          let updated = false;
+          for (const msg of messages) {
+            if (msg.wamid === wamid) {
+              msg.status = newStatus;
+              updated = true;
+            }
           }
-        }
-        if (updated) {
-          await fs.writeFile(
-            filePath,
-            JSON.stringify(messages, null, 2),
-            'utf-8',
-          );
-          return true;
-        }
+          if (updated) {
+            await fs.writeFile(filePath, JSON.stringify(messages), 'utf-8');
+            this.updateCacheForClient(clientId, messages);
+            return true;
+          }
+          return false;
+        });
+        if (hit) return clientId;
       }
     } catch (err: any) {
       this.logger.warn(`Failed to update WAMID status ${wamid}: ${err.message}`);
     }
-    return false;
+    return null;
   }
 
   async saveMediaBuffer(

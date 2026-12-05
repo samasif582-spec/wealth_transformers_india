@@ -1,10 +1,13 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ConsentService } from '../consent/consent.service';
 import { LlmReplyService } from '../chat/llm-reply.service';
 import { ChatStorageService } from '../clients/chat-storage.service';
+import { ChatEventsService } from '../clients/chat-events.service';
+import { SettingsService } from '../settings/settings.service';
+import { MetaMessagesAdapter } from '../templates/meta-messages.adapter';
 import * as crypto from 'crypto';
-import { DeliveryStatus, ConsentStatus, ConsentSource, AuditActionType } from '@prisma/client';
+import { DeliveryStatus, ConsentStatus, ConsentSource } from '@prisma/client';
 
 const STATUS_RANKS: Record<DeliveryStatus, number> = {
   QUEUED: 0,
@@ -15,8 +18,29 @@ const STATUS_RANKS: Record<DeliveryStatus, number> = {
   UNDELIVERABLE: 5,
 };
 
-const OPT_OUT_KEYWORDS = ['STOP', 'UNSUBSCRIBE', 'OPT OUT', 'OPTOUT', 'CANCEL', 'ROKO', 'BAND KARO'];
-const OPT_IN_KEYWORDS = ['YES', 'START', 'UNSTOP', 'OPTIN', 'RESUME', 'HAAN', 'SHURU'];
+const DEFAULT_OPT_OUT_KEYWORDS = [
+  'STOP',
+  'STOPALL',
+  'UNSUBSCRIBE',
+  'OPT OUT',
+  'OPT-OUT',
+  'OPTOUT',
+  'CANCEL',
+  'ROKO',
+  'BAND KARO',
+  'BANDH KARO',
+  'THAMBA',
+];
+const STRICT_OPT_IN_KEYWORDS = [
+  'START',
+  'UNSTOP',
+  'OPTIN',
+  'OPT-IN',
+  'SUBSCRIBE',
+  'RESUME',
+  'HAAN',
+  'SHURU',
+];
 
 @Injectable()
 export class WebhooksService {
@@ -27,6 +51,9 @@ export class WebhooksService {
     private readonly consentService: ConsentService,
     private readonly llmReplyService: LlmReplyService,
     private readonly chatStorage: ChatStorageService,
+    @Optional() private readonly chatEvents?: ChatEventsService,
+    @Optional() private readonly settingsService?: SettingsService,
+    @Optional() private readonly metaAdapter?: MetaMessagesAdapter,
   ) {}
 
   /**
@@ -45,22 +72,22 @@ export class WebhooksService {
       });
 
       const entries = payload?.entry || [];
+      const tasks: Promise<void>[] = [];
       for (const entry of entries) {
         for (const change of entry.changes || []) {
           if (change.field === 'messages') {
             const value = change.value || {};
-
-            // Handle Delivery Status Callbacks (Monotonic Progression - Property P3)
             for (const status of value.statuses || []) {
-              await this.handleStatusUpdate(status);
+              tasks.push(this.handleStatusUpdate(status));
             }
-
-            // Handle Incoming Messages (Opt-Out Detection)
             for (const msg of value.messages || []) {
-              await this.handleIncomingMessage(msg);
+              tasks.push(this.handleIncomingMessage(msg));
             }
           }
         }
+      }
+      if (tasks.length > 0) {
+        await Promise.allSettled(tasks);
       }
     } catch (err: any) {
       this.logger.error(`Error processing Meta webhook: ${err.message}`, err.stack);
@@ -84,11 +111,23 @@ export class WebhooksService {
 
     if (!existingLog) {
       // Update custom message status in ChatStorageService (disk storage)
-      const updatedOnDisk = await this.chatStorage.updateMessageStatusByWamid(
+      const updatedClientId = await this.chatStorage.updateMessageStatusByWamid(
         wamid,
         incomingStatus,
       );
-      if (updatedOnDisk) {
+      if (updatedClientId) {
+        await this.prisma.client
+          .updateMany({
+            where: { id: updatedClientId },
+            data: { lastMessageStatus: incomingStatus },
+          })
+          .catch(() => {});
+        this.chatEvents?.emit({
+          type: 'message:status',
+          clientId: updatedClientId,
+          wamid,
+          status: incomingStatus,
+        });
         this.logger.log(`Custom message status updated for ${wamid}: -> ${incomingStatus}`);
       } else {
         this.logger.debug(`No MessageLog or custom chat message found for wamid ${wamid}`);
@@ -113,6 +152,12 @@ export class WebhooksService {
       });
 
       this.logger.log(`Status monotonic transition for ${wamid}: ${existingLog.deliveryStatus} -> ${incomingStatus}`);
+      this.chatEvents?.emit({
+        type: 'message:status',
+        clientId: existingLog.clientId,
+        wamid,
+        status: incomingStatus,
+      });
     }
   }
 
@@ -124,57 +169,167 @@ export class WebhooksService {
     const text = rawBody.toUpperCase();
     const fromPhone = `+${msg.from.replace(/^\+/, '')}`;
     const digits = fromPhone.replace(/[^\d]/g, '');
+    const phoneCandidates = Array.from(
+      new Set([
+        fromPhone,
+        digits,
+        ...(digits.length >= 10 ? [`+91${digits.slice(-10)}`, digits.slice(-10)] : []),
+      ]),
+    );
     const client = await this.prisma.client.findFirst({
       where: {
-        OR: [
-          { whatsappNumber: fromPhone },
-          { whatsappNumber: digits },
-          ...(digits.length >= 10 ? [{ whatsappNumber: { endsWith: digits.slice(-10) } }] : []),
-        ],
+        whatsappNumber: { in: phoneCandidates },
         deletedAt: null,
       },
+      select: { id: true, fullName: true, whatsappNumber: true, communicationConsent: true },
     });
 
     if (client && rawBody.length > 0) {
-      await this.chatStorage.appendMessage(client.id, {
+      const now = new Date();
+      const inboundItem = {
         id: crypto.randomUUID(),
-        type: 'custom',
-        direction: 'inbound',
+        type: 'custom' as const,
+        direction: 'inbound' as const,
         body: rawBody,
         status: 'RECEIVED',
         wamid: msg.id || undefined,
-        timestamp: new Date().toISOString(),
+        timestamp: now.toISOString(),
+      };
+      await Promise.all([
+        this.chatStorage.appendMessage(client.id, inboundItem),
+        this.prisma.client.update({
+          where: { id: client.id },
+          data: {
+            lastMessageAt: now,
+            lastMessagePreview: rawBody.slice(0, 240),
+            lastMessageDirection: 'inbound',
+            lastMessageStatus: 'RECEIVED',
+            unreadCount: { increment: 1 },
+          },
+        }),
+      ]);
+      this.chatEvents?.emit({
+        type: 'message:new',
+        clientId: client.id,
+        message: inboundItem,
       });
     }
 
-    const isOptOut = OPT_OUT_KEYWORDS.some((kw) => text === kw || text.startsWith(kw + ' '));
-    if (isOptOut) {
-      this.logger.warn(`🛑 Opt-out keyword "${text}" received from ${fromPhone}`);
+    const normalizedText = text
+      .replace(/[^\w\s-]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
 
-      await this.consentService.handleInboundOptOut({
+    const optOutKeywords = this.getDynamicOptOutKeywords();
+    const matchedOptOut = optOutKeywords.find(
+      (kw) => normalizedText === kw || normalizedText.startsWith(kw + ' '),
+    );
+    if (matchedOptOut) {
+      this.logger.warn(`🛑 Opt-out keyword "${matchedOptOut}" received from ${fromPhone}`);
+
+      const result = await this.consentService.handleInboundOptOut({
+        clientId: client?.id,
         whatsappNumber: fromPhone,
-        keyword: text,
-        messageText: text,
+        keyword: matchedOptOut,
+        messageText: rawBody,
       });
+
+      // Send single automated STOP confirmation directly via MetaMessagesAdapter so it is not blocked by OPTED_OUT guard
+      const confirmationText =
+        'You have been unsubscribed from Wealth Transformers WhatsApp updates. Reply START anytime to re-subscribe.';
+      await this.sendConsentConfirmationReply(fromPhone, client?.id || result.clientId, confirmationText);
       return;
     }
 
-    const isOptIn = OPT_IN_KEYWORDS.some((kw) => text === kw || text.startsWith(kw + ' '));
+    const isOptIn =
+      normalizedText === 'YES' ||
+      STRICT_OPT_IN_KEYWORDS.some(
+        (kw) => normalizedText === kw || normalizedText.startsWith(kw + ' '),
+      );
     if (isOptIn) {
-      this.logger.log(`✅ Inbound opt-in keyword "${text}" received from ${fromPhone}`);
+      this.logger.log(`✅ Inbound opt-in keyword "${normalizedText}" received from ${fromPhone}`);
       if (client) {
         await this.consentService.optIn(
           client.id,
-          `Inbound keyword trigger: ${text}`,
+          `Inbound keyword trigger: ${normalizedText}`,
           ConsentSource.WHATSAPP_REPLY,
         );
+        const confirmationText =
+          'Thank you! You are now subscribed to Wealth Transformers WhatsApp updates. Reply STOP anytime to opt out.';
+        await this.sendConsentConfirmationReply(fromPhone, client.id, confirmationText);
       }
+      return;
+    }
+
+    if (client?.communicationConsent === ConsentStatus.OPTED_OUT) {
+      this.logger.log(
+        `⏭️ Skipping automated LLM reply for OPTED_OUT client ${client.id} (${fromPhone})`,
+      );
       return;
     }
 
     if (rawBody.length > 0) {
       this.logger.log(`💬 Inbound customer query from ${fromPhone}: "${rawBody}"`);
       await this.llmReplyService.processInboundCustomerQuery(fromPhone, rawBody);
+    }
+  }
+
+  private getDynamicOptOutKeywords(): string[] {
+    const raw = this.settingsService?.get<Record<string, unknown> | string[]>('opt_out_keywords');
+    const configured: string[] = Array.isArray(raw)
+      ? raw.map((k) => String(k).trim().toUpperCase()).filter(Boolean)
+      : raw && typeof raw === 'object'
+        ? Object.values(raw)
+            .flat()
+            .map((k) => String(k).trim().toUpperCase())
+            .filter(Boolean)
+        : [];
+    return Array.from(new Set([...DEFAULT_OPT_OUT_KEYWORDS, ...configured]));
+  }
+
+  private async sendConsentConfirmationReply(
+    toPhone: string,
+    clientId: string | undefined,
+    body: string,
+  ): Promise<void> {
+    if (!this.metaAdapter) return;
+    try {
+      const dispatchResult = await this.metaAdapter.sendTextMessage(toPhone, body);
+      if (clientId) {
+        const now = new Date();
+        const status = dispatchResult.success ? 'SENT' : 'FAILED';
+        const replyItem = {
+          id: crypto.randomUUID(),
+          type: 'custom' as const,
+          direction: 'outbound' as const,
+          body,
+          status,
+          wamid: dispatchResult.wamid,
+          errorMessage: dispatchResult.errorMessage,
+          timestamp: now.toISOString(),
+        };
+        await Promise.all([
+          this.chatStorage.appendMessage(clientId, replyItem),
+          this.prisma.client
+            .update({
+              where: { id: clientId },
+              data: {
+                lastMessageAt: now,
+                lastMessagePreview: body.slice(0, 240),
+                lastMessageDirection: 'outbound',
+                lastMessageStatus: status,
+              },
+            })
+            .catch(() => {}),
+        ]);
+        this.chatEvents?.emit({
+          type: 'message:new',
+          clientId,
+          message: replyItem,
+        });
+      }
+    } catch (err: any) {
+      this.logger.warn(`Failed to send consent confirmation reply to ${toPhone}: ${err.message}`);
     }
   }
 }

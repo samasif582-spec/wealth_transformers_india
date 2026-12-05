@@ -208,6 +208,11 @@ model Client {
   createdAt            DateTime      @default(now()) @map("created_at") @db.Timestamptz
   updatedAt            DateTime      @updatedAt @map("updated_at") @db.Timestamptz
   deletedAt            DateTime?     @map("deleted_at") @db.Timestamptz
+  lastMessageAt        DateTime?     @map("last_message_at") @db.Timestamptz
+  lastMessagePreview   String?       @map("last_message_preview") @db.VarChar(250)
+  lastMessageDirection String?       @map("last_message_direction") @db.VarChar(16)
+  lastMessageStatus    String?       @map("last_message_status") @db.VarChar(24)
+  unreadCount          Int           @default(0) @map("unread_count")
 
   consentRecords     WhatsappConsent[]
   messageLogs        MessageLog[]
@@ -226,6 +231,9 @@ model Client {
   @@index([dateOfBirth])
   @@index([createdAt])
   @@index([deletedAt])
+  @@index([deletedAt, lastMessageAt(sort: Desc)])
+  @@index([deletedAt, communicationConsent])
+  @@index([deletedAt, categoryTier])
   @@map("clients")
 }
 
@@ -429,6 +437,7 @@ model MessageLog {
 
   @@index([campaignId, deliveryStatus, dispatchedAt])
   @@index([clientId, dispatchedAt])
+  @@index([clientId, dispatchedAt(sort: Desc)], map: "message_logs_client_id_dispatched_at_desc_idx")
   @@index([metaMessageId])
   @@index([idempotencyKey])
   @@index([deliveryStatus])

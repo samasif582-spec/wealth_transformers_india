@@ -1,0 +1,47 @@
+[
+  {
+    "id": "9b6bc57d-c2c3-41f9-86b1-a71cc6c124f3",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "hi",
+    "status": "FAILED",
+    "errorMessage": "This operation was aborted",
+    "timestamp": "2026-12-04T15:58:38.152Z"
+  },
+  {
+    "id": "64e7445f-04f8-4735-b9ab-4b7161506b78",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "hi",
+    "status": "SENT",
+    "wamid": "wamid.9b0c70674c97450582",
+    "timestamp": "2026-12-04T16:10:08.231Z"
+  },
+  {
+    "id": "1403800c-b1af-43b4-9bb3-b7e9e025fc9c",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "hi",
+    "status": "READ",
+    "wamid": "wamid.dfbbe763a8f74ff2b4",
+    "timestamp": "2026-12-04T16:13:41.327Z"
+  },
+  {
+    "id": "c150b72a-026e-40c4-aa76-13135cea7583",
+    "type": "custom",
+    "direction": "inbound",
+    "body": "hlo",
+    "status": "RECEIVED",
+    "wamid": "wamid.3047f1f9aee64cef9d",
+    "timestamp": "2026-12-04T16:14:01.339Z"
+  },
+  {
+    "id": "5e369084-bdff-4d44-861f-8e1688246477",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "Thank you for contacting Wealth Transformers India Pvt Ltd. We have noted your query: \"hlo\".\n\nFor in-depth portfolio review, account-specific queries, or personalized wealth structuring, please let us know or type 'AUTHORITY' to connect with a senior manager.",
+    "status": "READ",
+    "wamid": "wamid.530d07d0941f40ada2",
+    "timestamp": "2026-12-04T16:14:10.208Z"
+  }
+]

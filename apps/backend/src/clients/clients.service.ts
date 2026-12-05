@@ -7,17 +7,21 @@ import {
   Logger,
   Inject,
   Optional,
+  forwardRef,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { AuditService } from '../audit/audit.service';
 import { CsvImportService } from './csv-import.service';
+import { ChatEventsService } from './chat-events.service';
 import { MetaMessagesAdapter } from '../templates/meta-messages.adapter';
+import { ConsentService } from '../consent/consent.service';
 import {
   Client,
   CategoryTier,
   ConsentStatus,
+  ConsentSource,
   AccountStatus,
   AuditActionType,
   UserRole,
@@ -61,6 +65,8 @@ export class ClientsService implements OnModuleInit {
     private readonly config: ConfigService,
     private readonly metaAdapter: MetaMessagesAdapter,
     private readonly chatStorage: ChatStorageService,
+    @Optional() private readonly chatEvents?: ChatEventsService,
+    @Optional() @Inject(forwardRef(() => ConsentService)) private readonly consentService?: ConsentService,
     @Optional() @Inject('QUEUE_CONFIG') private readonly injectedQueueConfig?: any,
   ) {
     try {
@@ -121,8 +127,85 @@ export class ClientsService implements OnModuleInit {
         }
         this.logger.log(`✅ Seeded ${baseline.length} baseline verified clients.`);
       }
+      await this.backfillClientChatSummaries();
     } catch (err: any) {
-      this.logger.warn(`Could not seed default clients: ${err.message}`);
+      this.logger.warn(`Could not seed/backfill clients: ${err.message}`);
+    }
+  }
+
+  private async backfillClientChatSummaries(): Promise<void> {
+    try {
+      const anyPopulated = await this.prisma.client.findFirst({
+        where: { lastMessageAt: { not: null }, deletedAt: null },
+        select: { id: true },
+      });
+      if (anyPopulated) return;
+
+      const [latestLogs, storedMap] = await Promise.all([
+        this.prisma.messageLog.findMany({
+          distinct: ['clientId'],
+          orderBy: [{ clientId: 'asc' }, { dispatchedAt: 'desc' }],
+          select: {
+            clientId: true,
+            deliveryStatus: true,
+            dispatchedAt: true,
+            variableValues: true,
+            campaign: { select: { name: true, template: { select: { name: true } } } },
+          },
+        }),
+        this.chatStorage.getLastMessagesMap(),
+      ]);
+
+      const logMap = new Map(latestLogs.map((l) => [l.clientId, l]));
+      const allIds = new Set([...logMap.keys(), ...storedMap.keys()]);
+      if (allIds.size === 0) return;
+
+      for (const clientId of allIds) {
+        const storedInfo = storedMap.get(clientId);
+        const stored = storedInfo?.lastMessage;
+        const log = logMap.get(clientId);
+        const storedTs = stored ? new Date(stored.timestamp).getTime() : 0;
+        const logTs = log ? log.dispatchedAt.getTime() : 0;
+
+        if (storedTs >= logTs && stored) {
+          await this.prisma.client
+            .updateMany({
+              where: { id: clientId, deletedAt: null },
+              data: {
+                lastMessageAt: new Date(stored.timestamp),
+                lastMessagePreview: (
+                  stored.body || (stored.filename ? `📎 ${stored.filename}` : '📎 Media')
+                ).slice(0, 240),
+                lastMessageDirection: stored.direction,
+                lastMessageStatus: stored.status,
+                unreadCount: storedInfo?.unreadCount || 0,
+              },
+            })
+            .catch(() => {});
+        } else if (log) {
+          const vv = (log.variableValues as Record<string, any>) || {};
+          const preview =
+            vv.body ||
+            (log.campaign?.template?.name
+              ? `Template: ${log.campaign.template.name}`
+              : log.campaign?.name || 'Template Message');
+          await this.prisma.client
+            .updateMany({
+              where: { id: clientId, deletedAt: null },
+              data: {
+                lastMessageAt: log.dispatchedAt,
+                lastMessagePreview: String(preview).slice(0, 240),
+                lastMessageDirection: 'outbound',
+                lastMessageStatus: String(log.deliveryStatus),
+                unreadCount: 0,
+              },
+            })
+            .catch(() => {});
+        }
+      }
+      this.logger.log(`✅ Backfilled chat summaries for ${allIds.size} active clients.`);
+    } catch (err: any) {
+      this.logger.warn(`Chat summary backfill skipped: ${err.message}`);
     }
   }
 
@@ -317,6 +400,12 @@ export class ClientsService implements OnModuleInit {
     if (dto.dateOfBirth !== undefined || dto.dob !== undefined) {
       updateData.dateOfBirth = dto.dateOfBirth ? new Date(dto.dateOfBirth) : undefined;
     }
+    if (
+      dto.communicationConsent === ConsentStatus.PENDING &&
+      dto.communicationConsent !== existing.communicationConsent
+    ) {
+      updateData.communicationConsent = ConsentStatus.PENDING;
+    }
 
     if (dto.whatsappNumber !== undefined || dto.phone !== undefined) {
       const rawPhone = dto.whatsappNumber || dto.phone || '';
@@ -341,6 +430,31 @@ export class ClientsService implements OnModuleInit {
       data: updateData,
       include: { tags: true },
     });
+
+    if (
+      dto.communicationConsent !== undefined &&
+      dto.communicationConsent !== existing.communicationConsent &&
+      this.consentService
+    ) {
+      if (dto.communicationConsent === ConsentStatus.OPTED_IN) {
+        await this.consentService.optIn(
+          id,
+          'Updated via client profile edit',
+          ConsentSource.MANUAL_ENTRY,
+          undefined,
+          actorUserId,
+        );
+        updated.communicationConsent = ConsentStatus.OPTED_IN;
+      } else if (dto.communicationConsent === ConsentStatus.OPTED_OUT) {
+        await this.consentService.optOut(
+          id,
+          'Updated via client profile edit',
+          ConsentSource.MANUAL_ENTRY,
+          actorUserId,
+        );
+        updated.communicationConsent = ConsentStatus.OPTED_OUT;
+      }
+    }
 
     await this.auditService.log({
       actorId: actorUserId,
@@ -610,7 +724,9 @@ export class ClientsService implements OnModuleInit {
       ];
     }
 
-    const [clients, latestLogs, storedLastMap] = await Promise.all([
+    const skip = (page - 1) * limit;
+    const [total, rows] = await Promise.all([
+      this.prisma.client.count({ where }),
       this.prisma.client.findMany({
         where,
         select: {
@@ -620,91 +736,47 @@ export class ClientsService implements OnModuleInit {
           email: true,
           categoryTier: true,
           communicationConsent: true,
-          createdAt: true,
+          lastMessageAt: true,
+          lastMessagePreview: true,
+          lastMessageDirection: true,
+          lastMessageStatus: true,
+          unreadCount: true,
         },
+        orderBy: [{ lastMessageAt: { sort: 'desc', nulls: 'last' } }, { fullName: 'asc' }],
+        skip,
+        take: limit,
       }),
-      this.prisma.messageLog.findMany({
-        distinct: ['clientId'],
-        orderBy: [{ clientId: 'asc' }, { dispatchedAt: 'desc' }],
-        select: {
-          clientId: true,
-          deliveryStatus: true,
-          dispatchedAt: true,
-          variableValues: true,
-          campaign: {
-            select: {
-              name: true,
-              template: { select: { name: true } },
-            },
-          },
-        },
-      }),
-      this.chatStorage.getLastMessagesMap(),
     ]);
 
-    const logMap = new Map(latestLogs.map((l) => [l.clientId, l]));
-
-    const enriched = clients.map((c) => {
-      const storedInfo = storedLastMap.get(c.id);
-      const stored = storedInfo?.lastMessage;
-      const unreadCount = storedInfo?.unreadCount || 0;
-      const log = logMap.get(c.id);
-      const storedTs = stored ? new Date(stored.timestamp).getTime() : 0;
-      const logTs = log ? log.dispatchedAt.getTime() : 0;
-
-      let lastMessage: string | null = null;
-      let lastMessageAt: string | null = null;
-      let lastMessageDirection: 'inbound' | 'outbound' | null = null;
-      let lastMessageStatus: string | null = null;
-
-      if (storedTs >= logTs && stored) {
-        lastMessage = stored.body || (stored.filename ? `📎 ${stored.filename}` : '📎 Media');
-        lastMessageAt = stored.timestamp;
-        lastMessageDirection = stored.direction;
-        lastMessageStatus = stored.status;
-      } else if (log) {
-        const vv = (log.variableValues as Record<string, any>) || {};
-        lastMessage =
-          vv.body ||
-          (log.campaign?.template?.name
-            ? `Template: ${log.campaign.template.name}`
-            : log.campaign?.name || 'Template Message');
-        lastMessageAt = log.dispatchedAt.toISOString();
-        lastMessageDirection = 'outbound';
-        lastMessageStatus = String(log.deliveryStatus);
-      }
-
-      return {
-        ...c,
-        lastMessage,
-        lastMessageAt,
-        lastMessageDirection,
-        lastMessageStatus,
-        unreadCount,
-        _sortTs: Math.max(storedTs, logTs),
-      };
-    });
-
-    enriched.sort((a, b) => {
-      if (b._sortTs !== a._sortTs) return b._sortTs - a._sortTs;
-      return a.fullName.localeCompare(b.fullName);
-    });
-
-    const total = enriched.length;
-    const start = (page - 1) * limit;
-    const data = enriched.slice(start, start + limit).map(({ _sortTs, ...rest }) => rest);
+    const data = rows.map((c) => ({
+      id: c.id,
+      fullName: c.fullName,
+      whatsappNumber: c.whatsappNumber,
+      email: c.email,
+      categoryTier: c.categoryTier,
+      communicationConsent: c.communicationConsent,
+      lastMessage: c.lastMessagePreview,
+      lastMessageAt: c.lastMessageAt ? c.lastMessageAt.toISOString() : null,
+      lastMessageDirection: c.lastMessageDirection as 'inbound' | 'outbound' | null,
+      lastMessageStatus: c.lastMessageStatus,
+      unreadCount: c.unreadCount,
+    }));
 
     return {
       data,
       total,
       page,
       limit,
-      hasMore: start + limit < total,
+      hasMore: skip + data.length < total,
     };
   }
 
   async getClientMessages(clientId: string, limit = 50, before?: string) {
-    const client = await this.findOne(clientId);
+    const client = await this.prisma.client.findFirst({
+      where: { id: clientId, deletedAt: null },
+      select: { id: true, fullName: true },
+    });
+    if (!client) throw new NotFoundException(`Client ${clientId} not found`);
     const takeCount = Math.min(200, Math.max(10, limit));
     const beforeDate = before ? new Date(before) : undefined;
 
@@ -807,6 +879,9 @@ export class ClientsService implements OnModuleInit {
 
     if (!before) {
       void this.chatStorage.markInboundAsRead(clientId);
+      void this.prisma.client
+        .updateMany({ where: { id: clientId, unreadCount: { gt: 0 } }, data: { unreadCount: 0 } })
+        .catch(() => {});
     }
 
     // Calculate 24-hour Customer Service Window from latest inbound message
@@ -824,6 +899,20 @@ export class ClientsService implements OnModuleInit {
     return { messages: items, hasMore, windowOpen, windowExpiresAt };
   }
 
+  private async assertMessagingConsent(clientId: string, communicationConsent: ConsentStatus): Promise<void> {
+    if (communicationConsent === ConsentStatus.OPTED_OUT) {
+      throw new BadRequestException(
+        'Client has opted out (STOP). Re-opt-in required before sending.',
+      );
+    }
+    const isSuppressed = await this.redis.get(`consent:suppressed:${clientId}`).catch(() => null);
+    if (isSuppressed) {
+      throw new BadRequestException(
+        'Client has opted out (STOP). Re-opt-in required before sending.',
+      );
+    }
+  }
+
   async sendCustomMessage(
     clientId: string,
     payload: {
@@ -835,7 +924,11 @@ export class ClientsService implements OnModuleInit {
     _actorId?: string,
     _actorRole?: UserRole,
   ) {
-    const client = await this.findOne(clientId);
+    const client = await this.prisma.client.findFirst({
+      where: { id: clientId, deletedAt: null },
+      select: { id: true, fullName: true, whatsappNumber: true, communicationConsent: true },
+    });
+    if (!client) throw new NotFoundException(`Client ${clientId} not found`);
 
     if (client.fullName.startsWith('ERASED_')) {
       throw new BadRequestException('Cannot send message to an anonymized/erased client');
@@ -845,55 +938,111 @@ export class ClientsService implements OnModuleInit {
       throw new BadRequestException('Client does not have a valid WhatsApp number');
     }
 
+    await this.assertMessagingConsent(client.id, client.communicationConsent);
+
     const trimmed = (payload.message || '').trim();
     if (!trimmed && !payload.mediaUrl) {
       throw new BadRequestException('Message text or media attachment is required');
     }
 
-    const result = payload.mediaUrl && payload.mediaType
-      ? await this.metaAdapter.sendMediaMessage({
-          to: client.whatsappNumber,
-          mediaType: payload.mediaType,
-          mediaUrl: payload.mediaUrl,
-          caption: trimmed || undefined,
-          filename: payload.filename,
-        })
-      : await this.metaAdapter.sendTextMessage(client.whatsappNumber, trimmed);
-
-    const status = result.success ? 'SENT' : 'FAILED';
+    const now = new Date();
+    const previewBody =
+      trimmed || (payload.filename ? `📎 ${payload.filename}` : '📎 Media attachment');
     const item: StoredChatMessage = {
       id: crypto.randomUUID(),
       type: 'custom',
       direction: 'outbound',
-      body: trimmed || (payload.filename ? `📎 ${payload.filename}` : '📎 Media attachment'),
+      body: previewBody,
       mediaUrl: payload.mediaUrl,
       mediaType: payload.mediaType,
       filename: payload.filename,
-      status,
-      wamid: result.wamid,
-      errorMessage: result.errorMessage,
-      timestamp: new Date().toISOString(),
+      status: 'QUEUED',
+      timestamp: now.toISOString(),
     };
 
-    await this.chatStorage.appendMessage(client.id, item);
+    await Promise.all([
+      this.chatStorage.appendMessage(client.id, item),
+      this.prisma.client.update({
+        where: { id: client.id },
+        data: {
+          lastMessageAt: now,
+          lastMessagePreview: previewBody.slice(0, 240),
+          lastMessageDirection: 'outbound',
+          lastMessageStatus: 'QUEUED',
+        },
+      }),
+    ]);
+
+    this.chatEvents?.emit({ type: 'message:new', clientId: client.id, message: item });
+
+    // Non-blocking background dispatch to Meta / WA-Sim
+    setImmediate(async () => {
+      try {
+        const result =
+          payload.mediaUrl && payload.mediaType
+            ? await this.metaAdapter.sendMediaMessage({
+                to: client.whatsappNumber,
+                mediaType: payload.mediaType,
+                mediaUrl: payload.mediaUrl,
+                caption: trimmed || undefined,
+                filename: payload.filename,
+              })
+            : await this.metaAdapter.sendTextMessage(client.whatsappNumber, trimmed);
+
+        const finalStatus = result.success ? 'SENT' : 'FAILED';
+        await Promise.all([
+          this.chatStorage.updateMessageById(client.id, item.id, {
+            status: finalStatus,
+            wamid: result.wamid,
+            errorMessage: result.errorMessage,
+          }),
+          this.prisma.client.updateMany({
+            where: { id: client.id },
+            data: { lastMessageStatus: finalStatus },
+          }),
+        ]);
+
+        this.chatEvents?.emit({
+          type: 'message:status',
+          clientId: client.id,
+          wamid: result.wamid,
+          status: finalStatus,
+          message: { id: item.id, status: finalStatus, wamid: result.wamid, errorMessage: result.errorMessage },
+        });
+      } catch (err: any) {
+        await this.chatStorage.updateMessageById(client.id, item.id, {
+          status: 'FAILED',
+          errorMessage: err.message,
+        });
+        this.chatEvents?.emit({
+          type: 'message:status',
+          clientId: client.id,
+          status: 'FAILED',
+          message: { id: item.id, status: 'FAILED', errorMessage: err.message },
+        });
+      }
+    });
 
     return {
-      success: result.success,
-      wamid: result.wamid,
-      errorMessage: result.errorMessage,
-      mockMode: result.mockMode,
+      success: true,
+      queued: true,
       item,
     };
   }
 
   async sendApprovedTemplate(clientId: string, templateId: string) {
-    const client = await this.findOne(clientId);
+    const client = await this.prisma.client.findFirst({
+      where: { id: clientId, deletedAt: null },
+      select: { id: true, fullName: true, whatsappNumber: true, communicationConsent: true },
+    });
+    if (!client) throw new NotFoundException(`Client ${clientId} not found`);
     if (client.fullName.startsWith('ERASED_')) {
       throw new BadRequestException('Cannot send template to an anonymized/erased client');
     }
     if (!client.whatsappNumber) {
       throw new BadRequestException('Client does not have a valid WhatsApp number');
     }
+    await this.assertMessagingConsent(client.id, client.communicationConsent);
 
     const template = await this.prisma.messageTemplate.findUnique({
       where: { id: templateId },
@@ -968,6 +1117,7 @@ export class ClientsService implements OnModuleInit {
     };
 
     await this.chatStorage.appendMessage(client.id, item);
+    this.chatEvents?.emit({ type: 'message:new', clientId: client.id, message: item });
 
     return {
       success: result.success,

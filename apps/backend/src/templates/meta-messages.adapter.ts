@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Agent } from 'undici';
 
 export interface TemplateComponentParameter {
   type: 'text' | 'image' | 'video' | 'document';
@@ -38,6 +39,12 @@ export interface MetaSendResult {
 @Injectable()
 export class MetaMessagesAdapter {
   private readonly logger = new Logger(MetaMessagesAdapter.name);
+  private readonly httpAgent = new Agent({
+    keepAliveTimeout: 30_000,
+    keepAliveMaxTimeout: 60_000,
+    connections: 50,
+    pipelining: 1,
+  });
 
   constructor(private readonly config: ConfigService) {}
 
@@ -213,7 +220,8 @@ export class MetaMessagesAdapter {
         headers,
         body: JSON.stringify(requestBody),
         signal: controller.signal,
-      });
+        dispatcher: this.httpAgent,
+      } as any);
 
       clearTimeout(timeoutId);
 
@@ -336,7 +344,8 @@ export class MetaMessagesAdapter {
         headers,
         body: JSON.stringify(requestBody),
         signal: controller.signal,
-      });
+        dispatcher: this.httpAgent,
+      } as any);
 
       clearTimeout(timeoutId);
       const responseJson = (await response.json()) as any;
@@ -430,7 +439,8 @@ export class MetaMessagesAdapter {
         headers,
         body: JSON.stringify(payload),
         signal: controller.signal,
-      });
+        dispatcher: this.httpAgent,
+      } as any);
       clearTimeout(timeoutId);
       const responseJson: any = await response.json().catch(() => ({}));
 

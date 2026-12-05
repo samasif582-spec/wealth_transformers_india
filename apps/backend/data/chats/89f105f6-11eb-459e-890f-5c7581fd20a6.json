@@ -1,0 +1,11 @@
+[
+  {
+    "id": "662bade0-ffd6-440d-9a24-48d814a85c40",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "hi",
+    "status": "SENT",
+    "wamid": "wamid.0a96d8cf9c014f27b7",
+    "timestamp": "2026-12-04T10:26:53.529Z"
+  }
+]

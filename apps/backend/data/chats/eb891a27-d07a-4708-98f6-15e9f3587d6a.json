@@ -1,0 +1,31 @@
+[
+  {
+    "id": "d2042397-fa0a-4839-a2cc-8ed193d74365",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "hi",
+    "status": "READ",
+    "wamid": "wamid.826ecb130c964a4880",
+    "timestamp": "2026-12-04T12:29:29.764Z"
+  },
+  {
+    "id": "299543a1-1f82-45ae-beed-ac3845266246",
+    "type": "custom",
+    "direction": "inbound",
+    "body": "hlo",
+    "status": "READ",
+    "wamid": "wamid.a829999040dc4bc7a4",
+    "timestamp": "2026-12-04T12:30:15.103Z"
+  },
+  {
+    "id": "43bf20aa-b80b-4827-a1d1-a793ba4722cc",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "see this",
+    "mediaUrl": "http://localhost:3000/api/v1/clients/chat-media/1796387635701-localhost_3002_teacher_profile.png",
+    "mediaType": "image",
+    "status": "READ",
+    "wamid": "wamid.8a564a37f5e94b24a4",
+    "timestamp": "2026-12-04T12:34:06.898Z"
+  }
+]

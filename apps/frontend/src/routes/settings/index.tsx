@@ -103,7 +103,10 @@ export const SettingsPage: React.FC = () => {
         }),
         apiClient.patch('/settings/opt_out_keywords', {
           value: {
-            all: settings.optOutKeywords.split(',').map((k) => k.trim().toUpperCase()),
+            all: settings.optOutKeywords
+              .split(',')
+              .map((k) => k.trim().toUpperCase())
+              .filter(Boolean),
           },
         }),
       ];

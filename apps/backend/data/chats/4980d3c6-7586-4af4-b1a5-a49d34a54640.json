@@ -1,0 +1,104 @@
+[
+  {
+    "id": "b9ff384b-2718-4bb7-80f1-310e37827252",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "📎 Client details.xlsx",
+    "mediaUrl": "http://localhost:3000/api/v1/clients/chat-media/1796378477419-Client_details.xlsx",
+    "mediaType": "document",
+    "filename": "Client details.xlsx",
+    "status": "FAILED",
+    "errorMessage": "fetch failed",
+    "timestamp": "2026-12-04T10:01:20.544Z"
+  },
+  {
+    "id": "22f2d52c-573e-4bbb-9b63-39a3236063d3",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "Hello from automated WA-Sim test!",
+    "status": "FAILED",
+    "errorMessage": "Unauthorized. Provide Authorization: Bearer <EMULATOR_API_KEY> or X-API-Key header.",
+    "timestamp": "2026-12-04T10:14:44.391Z"
+  },
+  {
+    "id": "c6045f70-62f2-44b4-bbd9-1c6ebd9c8db7",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "Here is your portfolio PDF",
+    "mediaUrl": "http://localhost:3000/api/v1/clients/chat-media/1796379284524-test-portfolio.pdf",
+    "mediaType": "document",
+    "filename": "test-portfolio.pdf",
+    "status": "FAILED",
+    "errorMessage": "Unauthorized. Provide Authorization: Bearer <EMULATOR_API_KEY> or X-API-Key header.",
+    "timestamp": "2026-12-04T10:14:44.554Z"
+  },
+  {
+    "id": "e266d509-4278-4edc-9490-d841f7cde094",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "Live UI-to-WA-Sim verification test!",
+    "status": "SENT",
+    "wamid": "wamid.9060b123ff4a4628b4",
+    "timestamp": "2026-12-04T10:27:39.166Z"
+  },
+  {
+    "id": "fc97b6f3-ab51-40c3-9f9f-f9207a97a630",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "Here is your portfolio PDF",
+    "mediaUrl": "http://localhost:3000/api/v1/clients/chat-media/1796379284524-test-portfolio.pdf",
+    "mediaType": "document",
+    "filename": "test-portfolio.pdf",
+    "status": "SENT",
+    "wamid": "wamid.01e29d6808cd46449f",
+    "timestamp": "2026-12-04T14:57:32.032Z"
+  },
+  {
+    "id": "24f811e7-e7b5-4237-ac1d-cc13d47712b2",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "Hello from automated WA-Sim test!",
+    "status": "FAILED",
+    "errorMessage": "This operation was aborted",
+    "timestamp": "2026-12-04T14:57:32.036Z"
+  },
+  {
+    "id": "315fb7f4-ce08-4e54-be12-4f6bdcd099d8",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "📎 Client details.xlsx",
+    "mediaUrl": "http://localhost:3000/api/v1/clients/chat-media/1796378477419-Client_details.xlsx",
+    "mediaType": "document",
+    "filename": "Client details.xlsx",
+    "status": "FAILED",
+    "errorMessage": "This operation was aborted",
+    "timestamp": "2026-12-04T14:57:38.288Z"
+  },
+  {
+    "id": "bb57937f-d584-4d3c-aa8e-70b6daa2d9dc",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "hi",
+    "status": "SENT",
+    "wamid": "wamid.c134238af73b48b3bb",
+    "timestamp": "2026-12-04T15:56:34.033Z"
+  },
+  {
+    "id": "a06a281a-a14d-481b-ba49-b89c3ae9abb7",
+    "type": "custom",
+    "direction": "inbound",
+    "body": "hlo",
+    "status": "RECEIVED",
+    "wamid": "wamid.88933097292c41da94",
+    "timestamp": "2026-12-04T15:57:55.234Z"
+  },
+  {
+    "id": "47beb2b3-04e6-4067-abbb-da902c2df0f8",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "Thank you for contacting Wealth Transformers India Pvt Ltd. We have noted your query: \"hlo\".\n\nFor in-depth portfolio review, account-specific queries, or personalized wealth structuring, please let us know or type 'AUTHORITY' to connect with a senior manager.",
+    "status": "READ",
+    "wamid": "wamid.15e7023cb5ed40c493",
+    "timestamp": "2026-12-04T15:58:04.977Z"
+  }
+]

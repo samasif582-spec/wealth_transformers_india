@@ -10,9 +10,10 @@ import * as XLSX from 'xlsx';
 import { stringify } from 'csv-stringify/sync';
 import { jsPDF } from 'jspdf';
 import JSZip from 'jszip';
-import { CampaignStatus } from '@prisma/client';
+import { CampaignStatus, CampaignType, ConsentStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ChatStorageService } from '../clients/chat-storage.service';
+import { getISTDateMMDD, getISTYear } from '../common/utils/ist-date.util';
 
 export type CampaignJobType = 'EXPORT' | 'DELETE' | 'BACKUP_DELETE';
 export type CampaignJobStatus = 'RUNNING' | 'COMPLETED' | 'FAILED';
@@ -247,13 +248,27 @@ export class CampaignArchiveService {
           ),
         );
 
-        // 2. delivery_logs.csv
-        const logRows = campaign.messageLogs.map((l) => ({
+        // 2. delivery_logs.csv (always with headers + pre-dispatch audience fallback)
+        const csvColumns = [
+          'messageLogId',
+          'clientName',
+          'whatsappNumber',
+          'tier',
+          'deliveryStatus',
+          'metaMessageId',
+          'costInr',
+          'errorMessage',
+          'dispatchedAt',
+          'deliveredAt',
+          'readAt',
+        ];
+
+        let logRows = campaign.messageLogs.map((l) => ({
           messageLogId: l.id,
           clientName: l.client?.fullName || '',
           whatsappNumber: l.client?.whatsappNumber || '',
           tier: l.client?.categoryTier || '',
-          deliveryStatus: l.deliveryStatus,
+          deliveryStatus: String(l.deliveryStatus),
           metaMessageId: l.metaMessageId || '',
           costInr: l.costInr ? String(l.costInr) : '',
           errorMessage: l.errorMessage || '',
@@ -261,8 +276,67 @@ export class CampaignArchiveService {
           deliveredAt: l.deliveredAt ? l.deliveredAt.toISOString() : '',
           readAt: l.readAt ? l.readAt.toISOString() : '',
         }));
-        const csvText = stringify(logRows, { header: true });
+
+        if (logRows.length === 0) {
+          let fallbackClients = campaign.recipients.map((r) => r.client).filter(Boolean);
+          if (fallbackClients.length === 0) {
+            const seg = (campaign.segmentFilter as any) || {};
+            const whereClause: any = {
+              communicationConsent: ConsentStatus.OPTED_IN,
+              deletedAt: null,
+              accountStatus: 'ACTIVE',
+            };
+            if (Array.isArray(seg.category) && seg.category.length > 0) {
+              whereClause.categoryTier = { in: seg.category };
+            }
+            if (Array.isArray(seg.language) && seg.language.length > 0) {
+              whereClause.preferredLanguage = { in: seg.language };
+            }
+            if (campaign.campaignType === CampaignType.BIRTHDAY) {
+              const mmdd = getISTDateMMDD();
+              const yr = getISTYear();
+              const isLeap = (yr % 4 === 0 && yr % 100 !== 0) || yr % 400 === 0;
+              const matchDates = mmdd === '02-28' && !isLeap ? ['02-28', '02-29'] : [mmdd];
+              const dobRows = await this.prisma.$queryRaw<Array<{ id: string }>>`
+                SELECT id FROM clients
+                WHERE date_of_birth IS NOT NULL
+                  AND TO_CHAR(date_of_birth, 'MM-DD') = ANY(${matchDates})
+                  AND communication_consent = 'OPTED_IN'
+                  AND deleted_at IS NULL
+                  AND account_status = 'ACTIVE'
+              `;
+              whereClause.id = { in: dobRows.map((d) => d.id) };
+            }
+            fallbackClients = await this.prisma.client.findMany({
+              where: whereClause,
+              select: { fullName: true, whatsappNumber: true, categoryTier: true },
+              take: 5000,
+            });
+          }
+
+          logRows = fallbackClients.map((c, idx) => ({
+            messageLogId: `PENDING_${idx + 1}`,
+            clientName: c.fullName || '',
+            whatsappNumber: c.whatsappNumber || '',
+            tier: c.categoryTier || '',
+            deliveryStatus: 'NOT_DISPATCHED',
+            metaMessageId: '',
+            costInr: '',
+            errorMessage: '',
+            dispatchedAt: '',
+            deliveredAt: '',
+            readAt: '',
+          }));
+        }
+
+        const csvText = stringify(logRows, { header: true, columns: csvColumns });
         folder.file('delivery_logs.csv', csvText);
+
+        const sentCount = logRows.filter((r) => ['SENT', 'DELIVERED', 'READ'].includes(r.deliveryStatus)).length;
+        const deliveredCount = logRows.filter((r) => ['DELIVERED', 'READ'].includes(r.deliveryStatus)).length;
+        const readCount = logRows.filter((r) => r.deliveryStatus === 'READ').length;
+        const failedCount = logRows.filter((r) => ['FAILED', 'UNDELIVERABLE'].includes(r.deliveryStatus)).length;
+        const notDispatchedCount = logRows.filter((r) => r.deliveryStatus === 'NOT_DISPATCHED').length;
 
         // 3. recipients_and_logs.xlsx
         const wb = XLSX.utils.book_new();
@@ -272,43 +346,85 @@ export class CampaignArchiveService {
             Type: campaign.campaignType,
             Status: campaign.status,
             Template: campaign.template?.name || '',
-            Recipients: campaign.resolvedRecipientCount,
+            ResolvedRecipients: campaign.resolvedRecipientCount,
+            ExportedRows: logRows.length,
+            Sent: sentCount,
+            Delivered: deliveredCount,
+            Read: readCount,
+            Failed: failedCount,
+            NotDispatched: notDispatchedCount,
             EstimatedCostInr: String(campaign.estimatedCostInr || '0'),
-            TotalLogs: campaign.messageLogs.length,
             CreatedAt: campaign.createdAt.toISOString(),
           },
         ]);
         XLSX.utils.book_append_sheet(wb, summarySheet, 'Summary');
 
         const logsSheet = XLSX.utils.json_to_sheet(
-          logRows.length > 0 ? logRows : [{ Note: 'No delivery logs recorded' }],
+          logRows.length > 0
+            ? logRows
+            : [{ clientName: 'No eligible recipients', deliveryStatus: 'EMPTY' }],
         );
         XLSX.utils.book_append_sheet(wb, logsSheet, 'Delivery Logs');
         const xlsxBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
         folder.file('recipients_and_logs.xlsx', xlsxBuf);
 
-        // 4. summary.pdf
+        // 4. summary.pdf (formatted report + recipient preview table)
         const pdf = new jsPDF();
-        pdf.setFontSize(16);
-        pdf.text('Wealth Transformers - Campaign Backup Summary', 14, 18);
+        pdf.setFillColor(15, 23, 42);
+        pdf.rect(0, 0, 210, 26, 'F');
+        pdf.setTextColor(255, 255, 255);
+        pdf.setFontSize(14);
+        pdf.text('Wealth Transformers India - Campaign Backup Report', 14, 16);
+
+        pdf.setTextColor(30, 41, 59);
         pdf.setFontSize(10);
-        pdf.text(`Campaign: ${campaign.name}`, 14, 30);
-        pdf.text(`ID: ${campaign.id}`, 14, 36);
-        pdf.text(`Type: ${campaign.campaignType} | Status: ${campaign.status}`, 14, 42);
-        pdf.text(`Template: ${campaign.template?.name || 'N/A'}`, 14, 48);
-        pdf.text(`Opted-In Recipients: ${campaign.resolvedRecipientCount}`, 14, 54);
-        pdf.text(`Delivery Logs Exported: ${campaign.messageLogs.length}`, 14, 60);
-        pdf.text(`Estimated Cost (INR): Rs. ${String(campaign.estimatedCostInr || '0')}`, 14, 66);
+        pdf.text(`Campaign: ${campaign.name}`, 14, 36);
+        pdf.text(`ID: ${campaign.id}`, 14, 42);
+        pdf.text(`Type: ${campaign.campaignType}   |   Status: ${campaign.status}`, 14, 48);
+        pdf.text(`Template: ${campaign.template?.name || 'N/A'} (${campaign.template?.category || '-'})`, 14, 54);
+        pdf.text(
+          `Recipients: ${campaign.resolvedRecipientCount}   |   Sent: ${sentCount}   |   Delivered: ${deliveredCount}   |   Read: ${readCount}   |   Failed: ${failedCount}`,
+          14,
+          62,
+        );
+        pdf.text(`Estimated Cost (INR): Rs. ${String(campaign.estimatedCostInr || '0')} (incl. 18% GST)`, 14, 68);
 
         const bodyLines = pdf.splitTextToSize(
           `Message Body: ${latestVer?.bodyText || 'N/A'}`,
-          180,
+          182,
         );
         pdf.text(bodyLines, 14, 78);
+        let yCursor = 78 + bodyLines.length * 5 + 4;
         if (latestVer?.footerText) {
-          const footerLines = pdf.splitTextToSize(`SEBI Footer: ${latestVer.footerText}`, 180);
-          pdf.text(footerLines, 14, 115);
+          pdf.setTextColor(100, 116, 139);
+          pdf.setFontSize(8.5);
+          const footerLines = pdf.splitTextToSize(`SEBI Footer: ${latestVer.footerText}`, 182);
+          pdf.text(footerLines, 14, yCursor);
+          yCursor += footerLines.length * 4 + 6;
         }
+
+        pdf.setTextColor(15, 23, 42);
+        pdf.setFontSize(10);
+        pdf.text(
+          `Recipient / Delivery Snapshot (showing ${Math.min(25, logRows.length)} of ${logRows.length} rows):`,
+          14,
+          yCursor,
+        );
+        yCursor += 6;
+        pdf.setFontSize(8);
+        for (const row of logRows.slice(0, 25)) {
+          if (yCursor > 280) {
+            pdf.addPage();
+            yCursor = 16;
+          }
+          pdf.text(
+            `${row.clientName.slice(0, 28)} | ${row.whatsappNumber} | ${row.tier || '-'} | ${row.deliveryStatus}`,
+            14,
+            yCursor,
+          );
+          yCursor += 5;
+        }
+
         const pdfArrayBuf = pdf.output('arraybuffer');
         folder.file('summary.pdf', Buffer.from(pdfArrayBuf));
 

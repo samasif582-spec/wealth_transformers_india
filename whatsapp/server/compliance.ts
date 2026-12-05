@@ -92,6 +92,13 @@ const OPT_OUT_PATTERNS: Array<{ keyword: string; regex: RegExp }> = [
   { keyword: 'STOPALL', regex: /(?<![\p{L}\p{N}_])STOPALL(?![\p{L}\p{N}_])/iu },
   { keyword: 'UNSUBSCRIBE', regex: /(?<![\p{L}\p{N}_])UNSUBSCRIBE(?![\p{L}\p{N}_])/iu },
   { keyword: 'OPT-OUT', regex: /(?<![\p{L}\p{N}_])OPT-OUT(?![\p{L}\p{N}_])/iu },
+  { keyword: 'OPT OUT', regex: /(?<![\p{L}\p{N}_])OPT\s+OUT(?![\p{L}\p{N}_])/iu },
+  { keyword: 'OPTOUT', regex: /(?<![\p{L}\p{N}_])OPTOUT(?![\p{L}\p{N}_])/iu },
+  { keyword: 'BANDH KARO', regex: /(?<![\p{L}\p{N}_])BANDH\s+KARO(?![\p{L}\p{N}_])/iu },
+  { keyword: 'BAND KARO', regex: /(?<![\p{L}\p{N}_])BAND\s+KARO(?![\p{L}\p{N}_])/iu },
+  { keyword: 'THAMBA', regex: /(?<![\p{L}\p{N}_])THAMBA(?![\p{L}\p{N}_])/iu },
+  { keyword: 'ROKO', regex: /(?<![\p{L}\p{N}_])ROKO(?![\p{L}\p{N}_])/iu },
+  { keyword: 'CANCEL', regex: /(?<![\p{L}\p{N}_])CANCEL(?![\p{L}\p{N}_])/iu },
   { keyword: 'STOP', regex: /(?<![\p{L}\p{N}_])STOP(?![\p{L}\p{N}_])/iu },
 ];
 
@@ -99,6 +106,10 @@ const OPT_IN_PATTERNS: Array<{ keyword: string; regex: RegExp }> = [
   { keyword: 'UNSTOP', regex: /(?<![\p{L}\p{N}_])UNSTOP(?![\p{L}\p{N}_])/iu },
   { keyword: 'SUBSCRIBE', regex: /(?<![\p{L}\p{N}_])SUBSCRIBE(?![\p{L}\p{N}_])/iu },
   { keyword: 'OPT-IN', regex: /(?<![\p{L}\p{N}_])OPT-IN(?![\p{L}\p{N}_])/iu },
+  { keyword: 'OPTIN', regex: /(?<![\p{L}\p{N}_])OPTIN(?![\p{L}\p{N}_])/iu },
+  { keyword: 'RESUME', regex: /(?<![\p{L}\p{N}_])RESUME(?![\p{L}\p{N}_])/iu },
+  { keyword: 'SHURU', regex: /(?<![\p{L}\p{N}_])SHURU(?![\p{L}\p{N}_])/iu },
+  { keyword: 'HAAN', regex: /(?<![\p{L}\p{N}_])HAAN(?![\p{L}\p{N}_])/iu },
   { keyword: 'START', regex: /(?<![\p{L}\p{N}_])START(?![\p{L}\p{N}_])/iu },
 ];
 

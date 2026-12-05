@@ -13,6 +13,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { Badge } from '../../components/ui/Badge';
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { toast } from '../../components/ui/useToast';
 import { apiClient } from '../../lib/api-client';
 
@@ -21,6 +22,8 @@ export const ClientDetailPage: React.FC = () => {
   const [client, setClient] = useState<any>(null);
   const [consentHistory, setConsentHistory] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [confirmOptOutOpen, setConfirmOptOutOpen] = useState(false);
+  const [updatingConsent, setUpdatingConsent] = useState(false);
 
   const fetchClientProfile = async () => {
     if (!clientId) return;
@@ -49,6 +52,36 @@ export const ClientDetailPage: React.FC = () => {
   }, [clientId]);
 
   const isOptedIn = client?.communicationConsent === 'OPTED_IN';
+  const isOptedOut = client?.communicationConsent === 'OPTED_OUT';
+  const isErased = Boolean(client?.fullName?.startsWith('ERASED_'));
+
+  const handleToggleConsent = async () => {
+    if (!clientId || !client) return;
+    try {
+      setUpdatingConsent(true);
+      if (isOptedIn) {
+        await apiClient.post('/consent/opt-out', {
+          clientId,
+          reason: 'Manual opt-out from client profile',
+          source: 'MANUAL_ENTRY',
+        });
+        toast.info('Consent Revoked', `${client.fullName} opted out of WhatsApp communications`);
+      } else {
+        await apiClient.post('/consent/opt-in', {
+          clientId,
+          reason: 'Explicit client consent recorded from profile',
+          source: 'MANUAL_ENTRY',
+        });
+        toast.success('Consent Granted', `${client.fullName} opted in to WhatsApp communications`);
+      }
+      setConfirmOptOutOpen(false);
+      await fetchClientProfile();
+    } catch (err: any) {
+      toast.error('Consent Update Error', err.response?.data?.message || err.message);
+    } finally {
+      setUpdatingConsent(false);
+    }
+  };
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
@@ -63,21 +96,43 @@ export const ClientDetailPage: React.FC = () => {
           <div>
             <div className="flex items-center gap-2.5">
               <h1 className="text-2xl font-bold text-slate-900 dark:text-white">{client?.fullName || 'Client Profile'}</h1>
-              <Badge variant={isOptedIn ? 'success' : 'danger'}>
+              <Badge variant={isOptedIn ? 'success' : isOptedOut ? 'danger' : 'warning'}>
                 {client?.communicationConsent || 'PENDING'}
               </Badge>
               <Badge variant="purple">{client?.categoryTier || 'RETAIL'}</Badge>
             </div>
             <p className="text-xs text-slate-400 dark:text-slate-500 font-mono mt-1">ID: {clientId}</p>
           </div>
-          <button
-            onClick={fetchClientProfile}
-            disabled={loading}
-            className="p-2 text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-            title="Refresh Client"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
+          <div className="flex items-center gap-2">
+            {client && !isErased && (
+              <button
+                type="button"
+                disabled={updatingConsent}
+                onClick={() => {
+                  if (isOptedIn) {
+                    setConfirmOptOutOpen(true);
+                  } else {
+                    void handleToggleConsent();
+                  }
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer disabled:opacity-50 ${
+                  isOptedIn
+                    ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 border border-rose-500/20'
+                    : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 border border-emerald-500/20'
+                }`}
+              >
+                {isOptedIn ? 'Opt-Out Client' : 'Opt-In Client'}
+              </button>
+            )}
+            <button
+              onClick={fetchClientProfile}
+              disabled={loading}
+              className="p-2 text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              title="Refresh Client"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -137,7 +192,15 @@ export const ClientDetailPage: React.FC = () => {
                     </span>
                     {rec.reason && <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">{rec.reason}</p>}
                   </div>
-                  <Badge variant={rec.consentStatus === 'OPTED_IN' ? 'success' : 'danger'}>
+                  <Badge
+                    variant={
+                      rec.consentStatus === 'OPTED_IN'
+                        ? 'success'
+                        : rec.consentStatus === 'OPTED_OUT'
+                          ? 'danger'
+                          : 'warning'
+                    }
+                  >
                     {rec.consentStatus}
                   </Badge>
                 </div>
@@ -146,6 +209,17 @@ export const ClientDetailPage: React.FC = () => {
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        isOpen={confirmOptOutOpen}
+        onClose={() => setConfirmOptOutOpen(false)}
+        onConfirm={() => void handleToggleConsent()}
+        title="Revoke WhatsApp Consent (Opt-Out)"
+        message={`Are you sure you want to opt out ${client?.fullName}? They will be immediately blocked from all WhatsApp broadcasts, birthday wishes, and 1-on-1 messages until they re-opt-in.`}
+        confirmLabel={updatingConsent ? 'Opting Out...' : 'Confirm Opt-Out'}
+        variant="danger"
+        isLoading={updatingConsent}
+      />
     </div>
   );
 };

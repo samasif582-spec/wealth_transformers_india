@@ -1,0 +1,20 @@
+[
+  {
+    "id": "49fbfc14-fa85-407f-8122-ee9247245056",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "hi",
+    "status": "FAILED",
+    "errorMessage": "This operation was aborted",
+    "timestamp": "2026-12-04T12:27:20.133Z"
+  },
+  {
+    "id": "ff13a094-8900-40f0-9d68-80a09fd74b7a",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "hi",
+    "status": "FAILED",
+    "errorMessage": "This operation was aborted",
+    "timestamp": "2026-12-04T15:56:16.610Z"
+  }
+]

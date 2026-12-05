@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { AuditActionType, TemplateCategory } from '@prisma/client';
+import { AuditActionType, ConsentStatus, TemplateCategory } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { MetaMessagesAdapter } from '../templates/meta-messages.adapter';
@@ -146,6 +146,34 @@ export class LlmReplyService {
       await redisClient.set(redisKey, JSON.stringify(ctx), 'EX', 86400); // 24 hours
     } catch (err: any) {
       this.logger.warn(`Could not save chat context to Redis: ${err.message}`);
+    }
+
+    // 4.5 Defense-in-depth: abort if client is OPTED_OUT in DB or suppressed in Redis
+    const normalized = `+${fromPhone.replace(/^\+/, '')}`;
+    const digits = normalized.replace(/[^\d]/g, '');
+    const phoneCandidates = Array.from(
+      new Set([
+        fromPhone,
+        normalized,
+        digits,
+        ...(digits.length >= 10 ? [`+91${digits.slice(-10)}`, digits.slice(-10)] : []),
+      ]),
+    );
+    const targetClient = await this.prisma.client.findFirst({
+      where: { whatsappNumber: { in: phoneCandidates }, deletedAt: null },
+      select: { id: true, communicationConsent: true },
+    });
+    if (targetClient) {
+      const isSuppressed = await redisClient.get(`consent:suppressed:${targetClient.id}`).catch(() => null);
+      if (targetClient.communicationConsent === ConsentStatus.OPTED_OUT || isSuppressed) {
+        this.logger.warn(`Aborting LLM auto-reply for OPTED_OUT client ${targetClient.id} (${fromPhone})`);
+        return {
+          handled: false,
+          escalated: false,
+          replyText: '',
+          turnCount: ctx.turnCount,
+        };
+      }
     }
 
     // 5. Dispatch reply via Meta WhatsApp Cloud API

@@ -1,0 +1,29 @@
+[
+  {
+    "id": "fc1b9f45-2707-473e-8828-5cdfebd31630",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "hi",
+    "status": "FAILED",
+    "errorMessage": "Unauthorized. Provide Authorization: Bearer <EMULATOR_API_KEY> or X-API-Key header.",
+    "timestamp": "2026-12-04T10:23:41.252Z"
+  },
+  {
+    "id": "7159697e-d00c-4190-a35a-93b7a0d8ece8",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "hi",
+    "status": "SENT",
+    "wamid": "wamid.a6e1074c17a74d119d",
+    "timestamp": "2026-12-04T12:27:06.312Z"
+  },
+  {
+    "id": "b005f850-d604-4fe1-9daf-741837b966e5",
+    "type": "custom",
+    "direction": "outbound",
+    "body": "hi",
+    "status": "FAILED",
+    "errorMessage": "This operation was aborted",
+    "timestamp": "2026-12-04T12:27:09.536Z"
+  }
+]

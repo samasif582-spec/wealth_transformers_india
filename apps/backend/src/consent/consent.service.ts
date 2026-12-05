@@ -5,11 +5,13 @@ import {
   BadRequestException,
   Inject,
   Optional,
+  forwardRef,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { AuditService } from '../audit/audit.service';
+import { ChatEventsService } from '../clients/chat-events.service';
 import {
   ConsentSource,
   ConsentStatus,
@@ -32,6 +34,7 @@ export class ConsentService {
     private readonly redis: RedisService,
     private readonly auditService: AuditService,
     private readonly config: ConfigService,
+    @Optional() @Inject(forwardRef(() => ChatEventsService)) private readonly chatEvents?: ChatEventsService,
     @Optional() @Inject('QUEUE_CONFIG') private readonly injectedQueueConfig?: any,
   ) {
     try {
@@ -127,14 +130,20 @@ export class ConsentService {
       },
     });
 
+    this.chatEvents?.emit({
+      type: 'consent:updated',
+      clientId,
+      communicationConsent: status,
+    });
+
     return consentRecord;
   }
 
   /**
    * Inbound keyword auto opt-out handling:
-   * 1. Immediate Redis suppression flag (<1ms).
-   * 2. Transactional consent append, client sync, recipient suppression.
-   * 3. Purge in-flight BullMQ campaign-messages queue jobs.
+   * 1. Transactional consent append, client sync, recipient suppression.
+   * 2. Set Redis suppression flag (365-day retention) after DB success (or on DB failure for fail-closed protection).
+   * 3. Purge in-flight BullMQ campaign-messages queue jobs & emit SSE consent:updated.
    * 4. Fallback to BullMQ consent-dlq on DB failure (Req 4.10).
    */
   async handleInboundOptOut(dto: InboundOptOutDto): Promise<{ success: boolean; clientId?: string }> {
@@ -142,8 +151,22 @@ export class ConsentService {
     let clientId = dto.clientId;
 
     if (!clientId && dto.whatsappNumber) {
+      const normalized = `+${dto.whatsappNumber.replace(/^\+/, '')}`;
+      const digits = normalized.replace(/[^\d]/g, '');
+      const phoneCandidates = Array.from(
+        new Set([
+          dto.whatsappNumber,
+          normalized,
+          digits,
+          ...(digits.length >= 10 ? [`+91${digits.slice(-10)}`, digits.slice(-10)] : []),
+        ]),
+      );
       const client = await this.prisma.client.findFirst({
-        where: { whatsappNumber: dto.whatsappNumber },
+        where: {
+          whatsappNumber: { in: phoneCandidates },
+          deletedAt: null,
+        },
+        select: { id: true },
       });
       if (client) {
         clientId = client.id;
@@ -157,13 +180,10 @@ export class ConsentService {
       return { success: false };
     }
 
-    // 1. Immediate Redis suppression flag (<1ms SLA) - 365-day retention
-    await this.redis.set(`consent:suppressed:${clientId}`, 'OPTED_OUT', 'EX', 86400 * 365);
-
     try {
-      // 2. Transactionally append consent record and update client cache
-      await this.prisma.$transaction(async (tx) => {
-        await tx.whatsappConsent.create({
+      // 1. Transactionally append consent record and update client cache
+      const createdConsent = await this.prisma.$transaction(async (tx) => {
+        const consent = await tx.whatsappConsent.create({
           data: {
             clientId,
             consentStatus: ConsentStatus.OPTED_OUT,
@@ -181,14 +201,40 @@ export class ConsentService {
           where: { clientId, consentVerified: true },
           data: { suppressed: true, consentVerified: false },
         });
+
+        return consent;
       });
 
-      // 3. Purge in-flight queue jobs
+      // 2. Set Redis suppression flag after DB transaction succeeds
+      await this.redis.set(`consent:suppressed:${clientId}`, 'OPTED_OUT', 'EX', 86400 * 365);
+
+      // 3. Purge in-flight queue jobs & record audit log
       await this.purgeCampaignQueueForClient(clientId);
+
+      await this.auditService.log({
+        actionType: 'UPDATE',
+        resourceType: 'consent',
+        resourceId: createdConsent.id,
+        metadata: {
+          action: 'INBOUND_OPT_OUT',
+          clientId,
+          keyword,
+          messageText,
+          source: ConsentSource.WHATSAPP_REPLY,
+        },
+      });
+
+      this.chatEvents?.emit({
+        type: 'consent:updated',
+        clientId,
+        communicationConsent: ConsentStatus.OPTED_OUT,
+      });
 
       this.logger.log(`Inbound opt-out completed for client ${clientId} with keyword "${keyword}"`);
       return { success: true, clientId };
     } catch (dbError: any) {
+      // Fail-closed: ensure Redis suppression is still set if DB fails
+      await this.redis.set(`consent:suppressed:${clientId}`, 'OPTED_OUT', 'EX', 86400 * 365).catch(() => {});
       this.logger.error(
         `Database failure during inbound opt-out for client ${clientId}: ${dbError.message}. Enqueuing to consent-dlq`,
       );

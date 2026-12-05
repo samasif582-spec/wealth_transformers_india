@@ -1320,14 +1320,33 @@ export class EmulatorEngine {
       return this.recordFailedOutbound(chat, phoneCfg, params.body || '[Blocked send]', params.type || 'text', err, 403, params.deferPersist);
     }
 
-    // 2. Opt-out enforcement: business-initiated template messages are blocked when contact is opted out.
-    //    Inbound-triggered session replies within an active 24h window remain allowed.
+    // 2. Opt-out enforcement: block ALL outbound messages (templates & session messages) when opted out,
+    //    except a single automated opt-out confirmation reply within 30s of inbound STOP.
     if (isBusiness && this.state.settings.enforceOptIn && directContact && directContact.optInStatus === 'opted_out') {
-      if (isTemplate) {
-        const err = META_ERRORS.RECIPIENT_OPTED_OUT(
-          `Contact ${directContact.phone} opted out (${directContact.optInSource}). Business-initiated templates are blocked until re-opt-in (e.g. START).`
+      const optOutTs = directContact.optInUpdatedAt ? Date.parse(directContact.optInUpdatedAt) : 0;
+      const withinGrace =
+        !isTemplate &&
+        directContact.optInSource === 'inbound_keyword' &&
+        optOutTs > 0 &&
+        Date.now() - optOutTs < 30_000;
+      const alreadySentConfirmation =
+        withinGrace &&
+        (this.state.messages[chat.id] || []).some(
+          (m) => m.direction === 'outbound' && Date.parse(m.timestamp) >= optOutTs,
         );
-        return this.recordFailedOutbound(chat, phoneCfg, params.body || `[Template: ${params.templateName || params.templateId}]`, 'template', err, 403, params.deferPersist);
+      if (!withinGrace || alreadySentConfirmation) {
+        const err = META_ERRORS.RECIPIENT_OPTED_OUT(
+          `Contact ${directContact.phone} opted out (${directContact.optInSource}). Outbound messages are blocked until re-opt-in (e.g. START).`
+        );
+        return this.recordFailedOutbound(
+          chat,
+          phoneCfg,
+          params.body || (isTemplate ? `[Template: ${params.templateName || params.templateId}]` : '[Blocked send]'),
+          isTemplate ? 'template' : (params.type || 'text'),
+          err,
+          403,
+          params.deferPersist,
+        );
       }
     }
 
@@ -1743,25 +1762,7 @@ export class EmulatorEngine {
       metadata: params.metadata,
     };
 
-    if (!this.state.messages[chat.id]) {
-      this.state.messages[chat.id] = [];
-    }
-    this.state.messages[chat.id].push(message);
-    chat.lastMessageId = message.id;
-    chat.lastMessageAt = now;
-    chat.lastInboundAt = now; // Opens/resets the 24-hour customer service window!
-    chat.unreadCount += 1;
-    chat.typingContactId = null;
-    chat.typingMode = null;
-
-    if (sender) {
-      sender.presence = 'online';
-      sender.lastSeen = now;
-    }
-
-    this.trackConversationBilling(chat, 'SERVICE', message.id);
-
-    // Opt-in / Opt-out keyword handling (case-insensitive, internationalized word boundaries)
+    // Opt-in / Opt-out keyword handling BEFORE opening 24h window so STOP does not open a 24h window
     let optInChanged: { status: OptInStatus; keyword: string } | undefined;
     if (sender && msgType === 'text') {
       const detected = detectOptInKeyword(body);
@@ -1776,6 +1777,26 @@ export class EmulatorEngine {
         optInChanged = { status: detected.action, keyword: detected.keyword };
       }
     }
+
+    if (!this.state.messages[chat.id]) {
+      this.state.messages[chat.id] = [];
+    }
+    this.state.messages[chat.id].push(message);
+    chat.lastMessageId = message.id;
+    chat.lastMessageAt = now;
+    if (optInChanged?.status !== 'opted_out') {
+      chat.lastInboundAt = now; // Opens/resets the 24-hour customer service window (except on STOP)
+    }
+    chat.unreadCount += 1;
+    chat.typingContactId = null;
+    chat.typingMode = null;
+
+    if (sender) {
+      sender.presence = 'online';
+      sender.lastSeen = now;
+    }
+
+    this.trackConversationBilling(chat, 'SERVICE', message.id);
 
     this.persist();
     this.emit({ type: 'message:created', payload: { chatId: chat.id, message, chat } });

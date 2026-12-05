@@ -15,7 +15,10 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       : 'dummy_public_key_for_scaffold';
 
     super({
-      jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
+      jwtFromRequest: ExtractJwt.fromExtractors([
+        ExtractJwt.fromAuthHeaderAsBearerToken(),
+        (req: any) => (typeof req?.query?.token === 'string' ? req.query.token : null),
+      ]),
       ignoreExpiration: false,
       secretOrKey: pubKey,
       algorithms: ['RS256'],

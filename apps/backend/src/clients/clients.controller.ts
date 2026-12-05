@@ -16,9 +16,14 @@ import {
   BadRequestException,
   Res,
   Req,
+  Sse,
 } from '@nestjs/common';
 import { Response, Request } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { diskStorage } = require('multer');
+import * as fs from 'fs';
+import * as path from 'path';
 import { UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -27,6 +32,7 @@ import { Public } from '../common/decorators/public.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { ClientsService } from './clients.service';
 import { ChatStorageService } from './chat-storage.service';
+import { ChatEventsService } from './chat-events.service';
 import { CreateClientDto } from './dto/create-client.dto';
 import { UpdateClientDto } from './dto/update-client.dto';
 import { QueryClientsDto } from './dto/query-clients.dto';
@@ -40,7 +46,14 @@ export class ClientsController {
   constructor(
     private readonly clientsService: ClientsService,
     private readonly chatStorage: ChatStorageService,
+    private readonly chatEvents: ChatEventsService,
   ) {}
+
+  @Sse('events')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  streamChatEvents() {
+    return this.chatEvents.stream();
+  }
 
   @Get()
   @Roles(UserRole.Super_Admin, UserRole.Admin)
@@ -218,24 +231,34 @@ export class ClientsController {
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: 16 * 1024 * 1024 },
+      storage: diskStorage({
+        destination: (_req: any, _file: any, cb: (err: Error | null, dest: string) => void) => {
+          const mediaDir = path.join(
+            process.env.CHAT_STORAGE_DIR || path.resolve(process.cwd(), 'data', 'chats'),
+            'media',
+          );
+          fs.mkdirSync(mediaDir, { recursive: true });
+          cb(null, mediaDir);
+        },
+        filename: (_req: any, file: { originalname: string }, cb: (err: Error | null, name: string) => void) => {
+          const safe = `${Date.now()}-${file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+          cb(null, safe);
+        },
+      }),
     }),
   )
   @HttpCode(HttpStatus.OK)
   async uploadChatMedia(
-    @UploadedFile() file: { originalname: string; buffer: Buffer; mimetype: string },
+    @UploadedFile() file: { originalname: string; filename: string; mimetype: string },
     @Req() req: Request,
   ) {
     if (!file) {
       throw new BadRequestException('No file uploaded');
     }
-    const { savedName } = await this.chatStorage.saveMediaBuffer(
-      file.originalname,
-      file.buffer,
-    );
     const isImage = file.mimetype.startsWith('image/');
     const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
     const host = req.get('host');
-    const url = `${proto}://${host}/api/v1/clients/chat-media/${encodeURIComponent(savedName)}`;
+    const url = `${proto}://${host}/api/v1/clients/chat-media/${encodeURIComponent(file.filename)}`;
     return {
       url,
       mediaType: isImage ? 'image' : 'document',
@@ -246,7 +269,13 @@ export class ClientsController {
   @Get('chat-media/:filename')
   @Public()
   serveChatMedia(@Param('filename') filename: string, @Res() res: Response) {
-    const filePath = this.chatStorage.getMediaFilePath(filename);
-    return res.sendFile(filePath);
+    const safeName = path.basename(filename);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.sendFile(safeName, {
+      root: this.chatStorage.getMediaDir(),
+      maxAge: '365d',
+      immutable: true,
+    });
   }
 }

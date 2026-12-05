@@ -46,6 +46,8 @@ export const ClientsPage: React.FC = () => {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [eraseTarget, setEraseTarget] = useState<ClientRecord | null>(null);
+  const [optOutTarget, setOptOutTarget] = useState<ClientRecord | null>(null);
+  const [isUpdatingConsent, setIsUpdatingConsent] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [isBulkDeleteOpen, setIsBulkDeleteOpen] = useState(false);
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
@@ -162,8 +164,9 @@ export const ClientsPage: React.FC = () => {
     }
   };
 
-  const handleToggleConsent = async (client: ClientRecord) => {
+  const executeToggleConsent = async (client: ClientRecord) => {
     try {
+      setIsUpdatingConsent(true);
       if (client.communicationConsent === 'OPTED_IN') {
         await apiClient.post('/consent/opt-out', {
           clientId: client.id,
@@ -179,10 +182,21 @@ export const ClientsPage: React.FC = () => {
         });
         toast.success('Consent Granted', `${client.fullName} opted in to WhatsApp communications`);
       }
+      setOptOutTarget(null);
       fetchClients();
     } catch (err: any) {
       toast.error('Consent Update Error', err.response?.data?.message || err.message);
+    } finally {
+      setIsUpdatingConsent(false);
     }
+  };
+
+  const handleToggleConsent = (client: ClientRecord) => {
+    if (client.communicationConsent === 'OPTED_IN') {
+      setOptOutTarget(client);
+      return;
+    }
+    void executeToggleConsent(client);
   };
 
   const handleEraseClient = async () => {
@@ -522,6 +536,19 @@ export const ClientsPage: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        isOpen={Boolean(optOutTarget)}
+        onClose={() => setOptOutTarget(null)}
+        onConfirm={() => {
+          if (optOutTarget) void executeToggleConsent(optOutTarget);
+        }}
+        title="Revoke WhatsApp Consent (Opt-Out)"
+        message={`Are you sure you want to opt out ${optOutTarget?.fullName}? They will be immediately blocked from all WhatsApp broadcasts, birthday wishes, and 1-on-1 messages until they re-opt-in.`}
+        confirmLabel={isUpdatingConsent ? 'Opting Out...' : 'Confirm Opt-Out'}
+        variant="danger"
+        isLoading={isUpdatingConsent}
+      />
 
       {/* DPDP Erasure Dialog */}
       <ConfirmDialog
