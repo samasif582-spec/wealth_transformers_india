@@ -8,6 +8,9 @@ export interface ChatRealtimeEvent {
   clientMessageId?: string;
   wamid?: string;
   status?: string;
+  timestamp?: string;
+  errorCode?: string;
+  errorMessage?: string;
   communicationConsent?: string;
   message?: any;
 }

@@ -619,3 +619,20 @@ model ChatMessage {
   @@index([wamid])
   @@map("chat_messages")
 }
+
+model MessageStatusEvent {
+  id           String         @id @default(uuid()) @db.Uuid
+  wamid        String         @db.VarChar(255)
+  clientId     String?        @map("client_id") @db.Uuid
+  messageLogId String?        @map("message_log_id") @db.Uuid
+  status       DeliveryStatus
+  occurredAt   DateTime       @map("occurred_at") @db.Timestamptz
+  errorCode    String?        @map("error_code") @db.VarChar(64)
+  errorMessage String?        @map("error_message") @db.Text
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([wamid, occurredAt])
+  @@index([clientId, occurredAt])
+  @@index([occurredAt])
+  @@map("message_status_events")
+}

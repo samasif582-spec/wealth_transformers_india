@@ -1040,6 +1040,7 @@ export class ClientsService implements OnModuleInit {
             buttons: Array.isArray(ver?.buttons) ? (ver.buttons as any) : undefined,
             status: String(log.deliveryStatus),
             wamid: log.metaMessageId || undefined,
+            errorCode: log.errorCode || undefined,
             errorMessage: log.errorMessage || undefined,
             timestamp: log.dispatchedAt.toISOString(),
           };
@@ -1069,6 +1070,93 @@ export class ClientsService implements OnModuleInit {
     }
 
     return { messages: items, hasMore, windowOpen, windowExpiresAt };
+  }
+
+  async getMessageStatusEvents(clientId: string, wamid: string) {
+    const client = await this.prisma.client.findFirst({
+      where: { id: clientId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!client) throw new NotFoundException(`Client ${clientId} not found`);
+
+    const [log, chatMsg, events] = await Promise.all([
+      this.prisma.messageLog.findFirst({
+        where: { clientId, metaMessageId: wamid },
+        select: {
+          deliveryStatus: true,
+          dispatchedAt: true,
+          sentAt: true,
+          deliveredAt: true,
+          readAt: true,
+          failedAt: true,
+          errorCode: true,
+          errorMessage: true,
+        },
+      }),
+      this.prisma.chatMessage?.findFirst
+        ? this.prisma.chatMessage.findFirst({
+            where: { clientId, wamid },
+            select: { status: true, createdAt: true, errorMessage: true },
+          })
+        : Promise.resolve(null),
+      this.prisma.messageStatusEvent?.findMany
+        ? this.prisma.messageStatusEvent.findMany({
+            where: { wamid, OR: [{ clientId }, { clientId: null }] },
+            orderBy: { occurredAt: 'asc' },
+            select: {
+              status: true,
+              occurredAt: true,
+              errorCode: true,
+              errorMessage: true,
+            },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    if (!log && !chatMsg && events.length === 0) {
+      throw new NotFoundException(`Message ${wamid} not found for client ${clientId}`);
+    }
+
+    const timeline =
+      events.length > 0
+        ? events.map((e) => ({
+            status: String(e.status),
+            occurredAt: e.occurredAt.toISOString(),
+            errorCode: e.errorCode || undefined,
+            errorMessage: e.errorMessage || undefined,
+          }))
+        : [
+            ...(log?.sentAt ? [{ status: 'SENT', occurredAt: log.sentAt.toISOString() }] : []),
+            ...(log?.deliveredAt
+              ? [{ status: 'DELIVERED', occurredAt: log.deliveredAt.toISOString() }]
+              : []),
+            ...(log?.readAt ? [{ status: 'READ', occurredAt: log.readAt.toISOString() }] : []),
+            ...(log?.failedAt
+              ? [
+                  {
+                    status: String(log.deliveryStatus),
+                    occurredAt: log.failedAt.toISOString(),
+                    errorCode: log.errorCode || undefined,
+                    errorMessage: log.errorMessage || undefined,
+                  },
+                ]
+              : []),
+            ...(!log && chatMsg
+              ? [
+                  {
+                    status: String(chatMsg.status),
+                    occurredAt: chatMsg.createdAt.toISOString(),
+                    errorMessage: chatMsg.errorMessage || undefined,
+                  },
+                ]
+              : []),
+          ];
+
+    return {
+      wamid,
+      currentStatus: String(log?.deliveryStatus || chatMsg?.status || timeline[timeline.length - 1]?.status || 'QUEUED'),
+      events: timeline,
+    };
   }
 
   private async assertMessagingConsent(clientId: string, communicationConsent: ConsentStatus): Promise<void> {

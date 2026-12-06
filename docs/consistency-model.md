@@ -43,3 +43,12 @@ Evaluate and implement read-replica routing when **any** of the following sustai
    - **Zero lag tolerance (Primary only)**: Auth/session checks, webhook deduplication, campaign dispatch state transitions, post-write read-your-own-writes flows.
    - **Low lag tolerance (< 1–2s, Replica eligible)**: Client directory search, chat history pagination (with primary fallback on recent writes).
    - **High lag tolerance (5–30s, Replica preferred)**: Dashboard analytics, campaign reporting, CSV/PDF exports.
+
+---
+
+## Message Status Event Retention Policy
+
+- **`message_status_events` (PostgreSQL)**: Single source of truth for per-message delivery timelines (`sent`, `delivered`, `read`, `failed`, `undeliverable`). Stores only non-PII fields (`wamid`, `client_id`, `message_log_id`, `status`, `occurred_at`, `error_code`, `error_message`) — raw Meta webhook payloads and recipient phone numbers are never persisted.
+- **Retention Window**: **12 months (365 days)** from `occurred_at`.
+- **Automated Cleanup**: `WebhooksService.pruneOldStatusEvents(365)` runs on a daily interval (`onModuleInit`, unref'd timer) and deletes rows where `occurred_at < now() - interval '365 days'` using the `message_status_events_occurred_at_idx` index.
+- **SSE Payload Discipline**: Real-time `message:status` SSE events emit only the slim delta (`clientId`, `wamid`, `status`, `timestamp`, `errorCode`, `errorMessage`); the Message Info UI fetches full timelines on demand via `GET /api/v1/clients/:id/messages/:wamid/status-events`.

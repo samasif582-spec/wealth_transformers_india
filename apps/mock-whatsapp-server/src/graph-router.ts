@@ -177,33 +177,75 @@ const handleSendMessage = async (req: Request, res: Response) => {
     }
   }
 
-  // Auto-schedule delivered and (opt-in) read webhooks if enabled
+  // Auto-schedule realistic WhatsApp Cloud API lifecycle (emulator only):
+  // - Immediate `sent` webhook (50-150ms)
+  // - ~70% delivered (2-5s) -> read (10-20s)
+  // - ~15% delivered (2-5s) -> stays delivered (read receipts disabled)
+  // - ~10% stays sent (offline phone)
+  // - ~5% read directly without prior delivered (active chat optimization)
   if (store.config.autoDeliverMs > 0) {
-    setTimeout(async () => {
-      virtualMsg.status = 'delivered';
-      virtualMsg.updatedAt = new Date().toISOString();
-      await WebhookDispatcher.dispatchStatusUpdate({
+    const isFastTestMode = store.config.autoDeliverMs < 500;
+    const sentDelayMs = isFastTestMode ? 10 : 50 + Math.floor(Math.random() * 100);
+    const deliverDelayMs = isFastTestMode
+      ? store.config.autoDeliverMs
+      : 2000 + Math.floor(Math.random() * 3000);
+    const readDelayMs = isFastTestMode
+      ? store.config.autoReadMs
+      : 10000 + Math.floor(Math.random() * 10000);
+    const roll = isFastTestMode ? 0.1 : Math.random();
+
+    setTimeout(() => {
+      void WebhookDispatcher.dispatchStatusUpdate({
         wamid,
-        status: 'delivered',
+        status: 'sent',
         recipientPhone,
         wabaId: tenant.wabaId,
         phoneNumberId,
       });
+    }, sentDelayMs);
 
-      if (store.config.autoReadMs > 0) {
-        setTimeout(() => {
-          virtualMsg.status = 'read';
-          virtualMsg.updatedAt = new Date().toISOString();
-          void WebhookDispatcher.dispatchStatusUpdate({
-            wamid,
-            status: 'read',
-            recipientPhone,
-            wabaId: tenant.wabaId,
-            phoneNumberId,
-          });
-        }, store.config.autoReadMs);
-      }
-    }, store.config.autoDeliverMs);
+    if (roll < 0.05) {
+      // ~5% out-of-order/direct read without prior delivered webhook
+      setTimeout(() => {
+        virtualMsg.status = 'read';
+        virtualMsg.updatedAt = new Date().toISOString();
+        void WebhookDispatcher.dispatchStatusUpdate({
+          wamid,
+          status: 'read',
+          recipientPhone,
+          wabaId: tenant.wabaId,
+          phoneNumberId,
+        });
+      }, deliverDelayMs);
+    } else if (roll < 0.90) {
+      // ~85% reach delivered; ~70% total also transition to read
+      setTimeout(async () => {
+        virtualMsg.status = 'delivered';
+        virtualMsg.updatedAt = new Date().toISOString();
+        await WebhookDispatcher.dispatchStatusUpdate({
+          wamid,
+          status: 'delivered',
+          recipientPhone,
+          wabaId: tenant.wabaId,
+          phoneNumberId,
+        });
+
+        if (roll < 0.75 && store.config.autoReadMs > 0) {
+          setTimeout(() => {
+            virtualMsg.status = 'read';
+            virtualMsg.updatedAt = new Date().toISOString();
+            void WebhookDispatcher.dispatchStatusUpdate({
+              wamid,
+              status: 'read',
+              recipientPhone,
+              wabaId: tenant.wabaId,
+              phoneNumberId,
+            });
+          }, readDelayMs);
+        }
+      }, deliverDelayMs);
+    }
+    // Remaining ~10% intentionally stay at `sent` (simulating offline device)
   }
 
   return res.status(200).json({

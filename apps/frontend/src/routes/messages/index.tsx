@@ -568,6 +568,8 @@ export const CustomMessagesPage: React.FC = () => {
                 return {
                   ...m,
                   ...(patchMsg || {}),
+                  ...(evt.errorCode ? { errorCode: evt.errorCode } : {}),
+                  ...(evt.errorMessage ? { errorMessage: evt.errorMessage } : {}),
                   status: pickHigherStatus(m.status, patchMsg?.status || evt.status),
                 };
               }),
@@ -1214,6 +1216,7 @@ export const CustomMessagesPage: React.FC = () => {
                         )}
                         <MessageBubble
                           m={m}
+                          clientId={selectedClient?.id}
                           isRetrying={retryingId === m.id}
                           onLightbox={setLightboxUrl}
                           onRetry={handleRetry}

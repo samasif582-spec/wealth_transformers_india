@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Check,
   CheckCheck,
@@ -8,8 +8,11 @@ import {
   FileText,
   ExternalLink,
   RotateCcw,
+  Info,
+  X,
 } from 'lucide-react';
 import { apiClient } from '../../lib/api-client';
+import { formatMetaFailure } from './meta-errors';
 
 const SAFE_DATA_IMAGE_REGEX = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i;
 
@@ -78,6 +81,7 @@ export interface ClientMessageItem {
   filename?: string;
   status: string;
   wamid?: string;
+  errorCode?: string;
   errorMessage?: string;
   campaignType?: string;
   campaignName?: string;
@@ -89,7 +93,9 @@ export interface ClientMessageItem {
 export function renderTicks(status?: string | null) {
   if (!status) return null;
   const s = status.toUpperCase();
-  if (s === 'FAILED') return <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />;
+  if (s === 'FAILED' || s === 'UNDELIVERABLE') {
+    return <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />;
+  }
   if (s === 'READ') return <CheckCheck className="w-3.5 h-3.5 text-[#53BDEB] shrink-0" />;
   if (s === 'DELIVERED') return <CheckCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />;
   if (s === 'SENT') return <Check className="w-3.5 h-3.5 text-slate-400 shrink-0" />;
@@ -116,17 +122,56 @@ function renderTextWithLinks(text: string) {
   );
 }
 
+interface StatusEventItem {
+  status: string;
+  occurredAt: string;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
 interface MessageBubbleProps {
   m: ClientMessageItem;
+  clientId?: string;
   isRetrying: boolean;
   onLightbox: (url: string) => void;
   onRetry: (m: ClientMessageItem) => void;
 }
 
 export const MessageBubble = React.memo<MessageBubbleProps>(
-  ({ m, isRetrying, onLightbox, onRetry }) => {
+  ({ m, clientId, isRetrying, onLightbox, onRetry }) => {
     const isOut = m.direction === 'outbound';
     const resolvedMediaUrl = resolveMediaUrl(m.mediaUrl);
+    const [infoOpen, setInfoOpen] = useState(false);
+    const [infoLoading, setInfoLoading] = useState(false);
+    const [statusEvents, setStatusEvents] = useState<StatusEventItem[] | null>(null);
+    const [infoError, setInfoError] = useState<string | null>(null);
+
+    const upperStatus = m.status?.toUpperCase();
+    const isFailureStatus = upperStatus === 'FAILED' || upperStatus === 'UNDELIVERABLE';
+    const friendlyFailure = isFailureStatus
+      ? formatMetaFailure(m.errorMessage, m.errorCode)
+      : null;
+
+    const handleToggleInfo = async () => {
+      if (infoOpen) {
+        setInfoOpen(false);
+        return;
+      }
+      setInfoOpen(true);
+      if (!clientId || !m.wamid) return;
+      setInfoLoading(true);
+      setInfoError(null);
+      try {
+        const res = await apiClient.get<{ events: StatusEventItem[] }>(
+          `/clients/${clientId}/messages/${encodeURIComponent(m.wamid)}/status-events`,
+        );
+        setStatusEvents(res.data?.events || []);
+      } catch {
+        setInfoError('Unable to load delivery timeline');
+      } finally {
+        setInfoLoading(false);
+      }
+    };
     return (
       <div className={`flex ${isOut ? 'justify-end' : 'justify-start'}`}>
         <div
@@ -216,11 +261,21 @@ export const MessageBubble = React.memo<MessageBubbleProps>(
             </div>
           )}
 
-          {m.status?.toUpperCase() === 'FAILED' && (
+          {isFailureStatus && friendlyFailure && (
             <div className="mt-2 pt-1.5 border-t border-rose-500/25 flex items-center justify-between gap-2 text-[11px] text-rose-600 dark:text-rose-300">
-              <span className="truncate max-w-[220px]" title={m.errorMessage || 'Delivery failed'}>
-                Unsent: {m.errorMessage || 'Delivery failed'}
-              </span>
+              <div className="min-w-0">
+                <p className="truncate max-w-[240px]" title={friendlyFailure.message}>
+                  Unsent: {friendlyFailure.message}
+                </p>
+                {friendlyFailure.code && (
+                  <p className="text-[10px] opacity-75">
+                    Code: {friendlyFailure.code}
+                    {friendlyFailure.requiresTemplateWindow
+                      ? ' · 24h Window Closed (use Send Template)'
+                      : ''}
+                  </p>
+                )}
+              </div>
               {m.type === 'custom' && (
                 <button
                   type="button"
@@ -235,7 +290,7 @@ export const MessageBubble = React.memo<MessageBubbleProps>(
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-1 mt-1 text-[10px] text-slate-500 dark:text-slate-300/70">
+          <div className="relative flex items-center justify-end gap-1 mt-1 text-[10px] text-slate-500 dark:text-slate-300/70">
             <span>
               {new Date(m.timestamp).toLocaleTimeString([], {
                 hour: '2-digit',
@@ -243,6 +298,62 @@ export const MessageBubble = React.memo<MessageBubbleProps>(
               })}
             </span>
             {isOut && renderTicks(m.status)}
+            {isOut && m.wamid && clientId && (
+              <button
+                type="button"
+                onClick={() => void handleToggleInfo()}
+                title="Message info"
+                className="ml-0.5 opacity-60 hover:opacity-100 transition-opacity cursor-pointer"
+              >
+                <Info className="w-3 h-3" />
+              </button>
+            )}
+            {infoOpen && (
+              <div className="absolute bottom-6 right-0 z-30 w-64 rounded-xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#111B21] p-3 shadow-lg text-left text-[11px] text-slate-700 dark:text-slate-200">
+                <div className="flex items-center justify-between mb-2 pb-1 border-b border-black/5 dark:border-white/10">
+                  <span className="font-semibold">Message Info</span>
+                  <button
+                    type="button"
+                    onClick={() => setInfoOpen(false)}
+                    className="opacity-60 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                {infoLoading ? (
+                  <p className="text-slate-400">Loading status timeline...</p>
+                ) : infoError ? (
+                  <p className="text-rose-500">{infoError}</p>
+                ) : statusEvents && statusEvents.length > 0 ? (
+                  <div className="space-y-1.5">
+                    {statusEvents.map((ev, idx) => (
+                      <div key={idx} className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 font-medium">
+                          {renderTicks(ev.status)}
+                          <span className="capitalize">{ev.status.toLowerCase()}</span>
+                        </span>
+                        <span className="text-[10px] text-slate-400 tabular-nums">
+                          {new Date(ev.occurredAt).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                          })}
+                        </span>
+                      </div>
+                    ))}
+                    {upperStatus === 'DELIVERED' && (
+                      <p className="pt-1 text-[10px] text-slate-400 leading-snug">
+                        Read receipt only appears if recipient has Read Receipts enabled.
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-slate-400">
+                    Current status: {upperStatus || 'QUEUED'} (awaiting Meta webhook)
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

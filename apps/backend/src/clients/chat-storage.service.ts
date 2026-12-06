@@ -480,6 +480,7 @@ export class ChatStorageService implements OnModuleInit {
   async updateMessageStatusByWamid(
     wamid: string,
     newStatus: string,
+    errorMessage?: string,
   ): Promise<string | null> {
     try {
       if (this.prisma) {
@@ -491,7 +492,10 @@ export class ChatStorageService implements OnModuleInit {
           if (canAdvanceStatus(dbMsg.status, newStatus)) {
             await this.prisma.chatMessage.update({
               where: { id: dbMsg.id },
-              data: { status: newStatus },
+              data: {
+                status: newStatus,
+                ...(errorMessage !== undefined ? { errorMessage } : {}),
+              },
             });
           }
           // Best-effort sync to disk cache
@@ -517,6 +521,7 @@ export class ChatStorageService implements OnModuleInit {
             if (msg.wamid === wamid) {
               if (canAdvanceStatus(msg.status, newStatus)) {
                 msg.status = newStatus;
+                if (errorMessage !== undefined) msg.errorMessage = errorMessage;
               }
               updated = true;
             }

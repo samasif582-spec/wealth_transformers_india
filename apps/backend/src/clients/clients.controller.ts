@@ -296,6 +296,16 @@ export class ClientsController {
     );
   }
 
+  @Get(':id/messages/:wamid/status-events')
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  getMessageStatusEvents(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('wamid') wamid: string,
+  ) {
+    return this.clientsService.getMessageStatusEvents(id, wamid);
+  }
+
   @Post(':id/message')
   @Roles(UserRole.Super_Admin, UserRole.Admin)
   @HttpCode(HttpStatus.OK)

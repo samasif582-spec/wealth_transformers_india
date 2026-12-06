@@ -1,4 +1,5 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
+import { mapMetaStatusError } from './meta-error-mapper';
 import { PrismaService } from '../prisma/prisma.service';
 import { ConsentService } from '../consent/consent.service';
 import { LlmReplyService } from '../chat/llm-reply.service';
@@ -49,11 +50,12 @@ const STRICT_OPT_IN_KEYWORDS = [
 ];
 
 @Injectable()
-export class WebhooksService {
+export class WebhooksService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(WebhooksService.name);
   private static readonly MAX_CONCURRENT_WEBHOOKS = 10;
   private activeWebhooks = 0;
   private readonly webhookWaitQueue: Array<() => void> = [];
+  private retentionTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -66,6 +68,38 @@ export class WebhooksService {
     @Optional() private readonly redis?: RedisService,
     @Optional() private readonly pqcColumn?: PqcColumnService,
   ) {}
+
+  onModuleInit(): void {
+    // Run 12-month status-event retention cleanup daily (non-blocking unref'd timer)
+    this.retentionTimer = setInterval(() => {
+      void this.pruneOldStatusEvents(365);
+    }, 24 * 60 * 60 * 1000);
+    this.retentionTimer.unref?.();
+  }
+
+  onModuleDestroy(): void {
+    if (this.retentionTimer) {
+      clearInterval(this.retentionTimer);
+      this.retentionTimer = null;
+    }
+  }
+
+  async pruneOldStatusEvents(retentionDays = 365): Promise<number> {
+    if (!this.prisma.messageStatusEvent?.deleteMany) return 0;
+    const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
+    try {
+      const res = await this.prisma.messageStatusEvent.deleteMany({
+        where: { occurredAt: { lt: cutoff } },
+      });
+      if (res.count > 0) {
+        this.logger.log(`Pruned ${res.count} message_status_events older than ${retentionDays} days`);
+      }
+      return res.count;
+    } catch (err: any) {
+      this.logger.warn(`Failed to prune old message_status_events: ${err?.message || err}`);
+      return 0;
+    }
+  }
 
   private maskPhone(phone: string): string {
     const clean = phone.trim();
@@ -132,12 +166,19 @@ export class WebhooksService {
 
   /**
    * Monotonic delivery status updater (Property P3).
-   * Ensures status never regresses (e.g. READ -> DELIVERED).
+   * Ensures status never regresses (e.g. READ -> DELIVERED) while recording
+   * every valid status event timestamp in message_status_events (zero PII).
    */
-  private async handleStatusUpdate(status: any): Promise<void> {
+  async handleStatusUpdate(status: any): Promise<void> {
     const wamid = status.id;
     const incomingStatus = (status.status || '').toUpperCase() as DeliveryStatus;
-    const timestamp = new Date(parseInt(status.timestamp, 10) * 1000 || Date.now());
+    const parsedEpoch = parseInt(status.timestamp, 10);
+    const timestamp = new Date(Number.isFinite(parsedEpoch) ? parsedEpoch * 1000 : Date.now());
+    const firstError = Array.isArray(status.errors) ? status.errors[0] : undefined;
+    const mappedError =
+      incomingStatus === DeliveryStatus.FAILED || incomingStatus === DeliveryStatus.UNDELIVERABLE
+        ? mapMetaStatusError(firstError)
+        : null;
 
     if (!wamid || !STATUS_RANKS[incomingStatus]) return;
 
@@ -160,15 +201,32 @@ export class WebhooksService {
     });
 
     if (!existingLog) {
-      // Update custom message status in ChatStorageService (disk storage)
+      // Update custom message status in ChatStorageService
       const updatedClientId = await this.chatStorage.updateMessageStatusByWamid(
         wamid,
         incomingStatus,
+        mappedError?.friendlyMessage,
       );
       if (updatedClientId) {
+        await this.prisma.messageStatusEvent
+          ?.create({
+            data: {
+              wamid,
+              clientId: updatedClientId,
+              status: incomingStatus,
+              occurredAt: timestamp,
+              errorCode: mappedError?.code ?? null,
+              errorMessage: mappedError?.friendlyMessage ?? null,
+            },
+          })
+          .catch(() => {});
+
         await this.prisma.client
           .updateMany({
-            where: { id: updatedClientId },
+            where: {
+              id: updatedClientId,
+              OR: [{ lastMessageAt: null }, { lastMessageAt: { lte: timestamp } }],
+            },
             data: { lastMessageStatus: incomingStatus },
           })
           .catch(() => {});
@@ -177,6 +235,9 @@ export class WebhooksService {
           clientId: updatedClientId,
           wamid,
           status: incomingStatus,
+          timestamp: timestamp.toISOString(),
+          errorCode: mappedError?.code,
+          errorMessage: mappedError?.friendlyMessage,
         });
         this.logger.log(`Custom message status updated for ${wamid}: -> ${incomingStatus}`);
       } else {
@@ -184,6 +245,21 @@ export class WebhooksService {
       }
       return;
     }
+
+    // Persist timeline event even if webhook arrived out of order (e.g. DELIVERED after READ)
+    await this.prisma.messageStatusEvent
+      ?.create({
+        data: {
+          wamid,
+          clientId: existingLog.clientId,
+          messageLogId: existingLog.id,
+          status: incomingStatus,
+          occurredAt: timestamp,
+          errorCode: mappedError?.code ?? null,
+          errorMessage: mappedError?.friendlyMessage ?? null,
+        },
+      })
+      .catch(() => {});
 
     const currentRank = STATUS_RANKS[existingLog.deliveryStatus] || 0;
     const nextRank = STATUS_RANKS[incomingStatus];
@@ -205,17 +281,28 @@ export class WebhooksService {
       if (incomingStatus === DeliveryStatus.SENT) updateData.sentAt = timestamp;
       if (incomingStatus === DeliveryStatus.DELIVERED) updateData.deliveredAt = timestamp;
       if (incomingStatus === DeliveryStatus.READ) updateData.readAt = timestamp;
-      if (incomingStatus === DeliveryStatus.FAILED) updateData.failedAt = timestamp;
+      if (incomingStatus === DeliveryStatus.FAILED || incomingStatus === DeliveryStatus.UNDELIVERABLE) {
+        updateData.failedAt = timestamp;
+        if (mappedError) {
+          updateData.errorCode = mappedError.code;
+          updateData.errorMessage = mappedError.friendlyMessage;
+        }
+      }
 
       await Promise.all([
         this.prisma.messageLog.update({
           where: { id: existingLog.id },
           data: updateData,
         }),
-        this.chatStorage.updateMessageStatusByWamid(wamid, incomingStatus).catch(() => null),
+        this.chatStorage
+          .updateMessageStatusByWamid(wamid, incomingStatus, mappedError?.friendlyMessage)
+          .catch(() => null),
         this.prisma.client
           .updateMany({
-            where: { id: existingLog.clientId },
+            where: {
+              id: existingLog.clientId,
+              OR: [{ lastMessageAt: null }, { lastMessageAt: { lte: timestamp } }],
+            },
             data: { lastMessageStatus: incomingStatus },
           })
           .catch(() => {}),
@@ -227,6 +314,9 @@ export class WebhooksService {
         clientId: existingLog.clientId,
         wamid,
         status: incomingStatus,
+        timestamp: timestamp.toISOString(),
+        errorCode: mappedError?.code,
+        errorMessage: mappedError?.friendlyMessage,
       });
       await this.redis?.invalidateCachePrefix('wt:cache:analytics:');
     }
