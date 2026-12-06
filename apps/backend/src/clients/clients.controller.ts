@@ -21,6 +21,7 @@ import {
   Req,
   Sse,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import { Response, Request } from 'express';
@@ -166,6 +167,7 @@ export class ClientsController {
 
   @Post('import')
   @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: 10 * 1024 * 1024 },
@@ -195,6 +197,7 @@ export class ClientsController {
 
   @Get('export')
   @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   exportClients(@Query() query: QueryClientsDto) {
     return this.clientsService.export(query);

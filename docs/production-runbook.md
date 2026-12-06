@@ -151,3 +151,58 @@ Execute the following verification steps after deploying and seeding staging:
 5. **Observability & Session Cleanup:**
    - Confirm Sentry receives staging events with `reqId` correlation (Section 3) and sign out cleanly.
 
+---
+
+## 6. Security Hardening, Backups & DPDP/GDPR Compliance
+
+### Render Postgres Backup Schedule
+
+- **Automated Daily Snapshots:** Render Managed PostgreSQL performs automated daily logical/physical backups with Point-in-Time Recovery (PITR) enabled on production plans.
+- **Retention & RPO/RTO Targets:**
+  - **RPO (Recovery Point Objective):** ≤ 15 minutes via WAL archiving / PITR (or ≤ 24 hours for daily snapshot tier).
+  - **RTO (Recovery Time Objective):** ≤ 60 minutes for full service restoration to a new Render Postgres instance.
+- **Pre-Migration Mandatory Snapshot:** Before running any destructive or schema-altering Prisma migration (`prisma migrate deploy`), trigger an on-demand Render Postgres backup and record the snapshot ID in the change ticket.
+
+### Encrypted-at-Rest PII Backup Access Control
+
+- **Column-Level + Storage-Level Encryption:** Sensitive client PII columns (`whatsapp_number_enc`, `email_enc`, `date_of_birth_enc`) are encrypted at the application layer with hybrid PQC-hardened envelope encryption (providing quantum-resistant protection for long-lived data), in addition to Render's underlying volume encryption at rest.
+- **Key Separation:** Database backups do **not** contain the application Key Encryption Keys (`PQC_KEK_CURRENT` / KMS secrets). Restoring a dump without the corresponding KEK leaves encrypted PII columns unreadable.
+- **Access Control & Zero-PII Policy:**
+  - Production database dumps and Render backup consoles are restricted to `Super_Admin` / designated Infrastructure Operators with MFA enabled.
+  - Production dumps must **never** be restored into developer laptops or shared staging environments. Staging must only use synthetic non-PII fixtures (`npm run db:seed:staging`).
+
+### Scratch-DB Restore Drill Procedure (`scripts/backup-restore-drill.sh`)
+
+Run a monthly (and pre-release) backup-and-restore verification drill against an **isolated scratch PostgreSQL database** using [`scripts/backup-restore-drill.sh`](../scripts/backup-restore-drill.sh):
+
+1. Provision an isolated, ephemeral scratch PostgreSQL database (`SCRATCH_DATABASE_URL`) with no network access from public or staging apps.
+2. Export connection URIs into the operator shell session (never commit or hardcode credentials):
+   ```bash
+   export SOURCE_DATABASE_URL="postgresql://<ro_user>:<password>@<prod_host>:5432/<prod_db>?sslmode=require"
+   export SCRATCH_DATABASE_URL="postgresql://<scratch_user>:<password>@<scratch_host>:5432/<scratch_db>?sslmode=require"
+   ./scripts/backup-restore-drill.sh
+   ```
+3. Confirm the script completes with `Backup & scratch-DB restore drill PASSED.` and prints non-zero row counts for `users`, `clients`, `whatsapp_consents`, `audit_logs`, `campaigns`, and `message_templates`.
+4. Destroy the scratch PostgreSQL database immediately after verification and log the drill date and outcome in the operational audit register.
+
+### DPDP 5–7 Year Financial Legal-Hold vs. Erasure Stance
+
+- **Right-to-Erasure (`POST /api/v1/clients/:id/erasure`):**
+  - Immediately anonymizes all personal identifiers on `clients` (`fullName = ERASED_<id>`, `email = ERASED_<id>@deleted.local`, `whatsappNumber = +ERASED_<10-hex>`), scrubs all encrypted and blind-index columns (`*Enc`, `*Hash`, `piiKid`), deletes `client_tags` and `chat_messages`, redacts `message_logs.variable_values`, sets Redis suppression (`consent:suppressed:<id>` for 365 days), and purges queued BullMQ campaign jobs.
+- **Right-to-Data-Portability (`GET /api/v1/clients/export`):**
+  - Decrypts portable PII fields (`fullName`, `whatsappNumber`, `email`, `dateOfBirth`, `communicationConsent`, `categoryTier`, `preferredLanguage`, `accountStatus`) while stripping internal `*Enc`, `*Hash`, and `piiKid` columns.
+- **5–7 Year Financial & Regulatory Legal Hold (SEBI / PMLA / Tax):**
+  - Under India's DPDP Act (Section 17 / statutory compliance exemptions) and financial-services recordkeeping mandates (5–7 years for advisory/transaction audit trails), immutable compliance records (`audit_logs`, `whatsapp_consents` opt-out proof, and anonymized `message_logs` delivery metadata) are **retained in anonymized/non-PII form** rather than physically deleted.
+  - Because `audit_logs` for erasure events record only the resource ID and non-PII metadata (`DPDP_RIGHT_TO_ERASURE`), regulatory auditability is preserved with zero residual client PII.
+
+### Render CSP / CORS / Cookie Fail-Closed Checklist
+
+Verify all of the following before promoting any production deployment on Render:
+
+- [ ] **Fail-Closed Secrets:** `JWT_SECRET`, `JWT_REFRESH_SECRET`, `COOKIE_SECRET`, and `PQC_KEK_CURRENT` are set to high-entropy production values in Render Environment Groups (no fallback/dev defaults).
+- [ ] **Strict CORS (`CORS_ORIGINS`):** Set `CORS_ORIGINS` to the exact production frontend origin(s) (e.g., `https://app.example.com`); never use `*` with `credentials: true`.
+- [ ] **Secure Cookies:** Refresh/session cookies use `HttpOnly`, `Secure` (HTTPS-only), and `SameSite=Lax` (or `Strict` / `None` only when cross-site HTTPS is explicitly required and verified).
+- [ ] **Content-Security-Policy (CSP) & Helmet:** Production API and frontend responses emit strict `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Strict-Transport-Security` (HSTS) headers.
+- [ ] **TLS / HTTPS Enforcement:** Render custom domains enforce TLS 1.2+ with HTTP-to-HTTPS redirect enabled; Postgres and Redis connections require TLS (`sslmode=require` / `rediss://`).
+
+

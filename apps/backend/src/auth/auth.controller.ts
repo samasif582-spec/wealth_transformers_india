@@ -179,6 +179,7 @@ export class AuthController {
     return this.authService.getMe(user.sub);
   }
 
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Post('totp/setup')
   @HttpCode(HttpStatus.OK)
   async setupTotp(
@@ -187,6 +188,7 @@ export class AuthController {
     return this.authService.setupTotp(user.sub);
   }
 
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Post('totp/verify')
   @HttpCode(HttpStatus.OK)
   async verifyTotp(

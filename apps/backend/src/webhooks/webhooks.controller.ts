@@ -9,7 +9,7 @@ import {
   HttpStatus,
   UseGuards,
 } from '@nestjs/common';
-import { SkipThrottle } from '@nestjs/throttler';
+import { Throttle } from '@nestjs/throttler';
 import { Response } from 'express';
 import { Public } from '../common/decorators/public.decorator';
 import { ConfigService } from '@nestjs/config';
@@ -17,7 +17,6 @@ import * as crypto from 'crypto';
 import { MetaSignatureGuard } from './guards/meta-signature.guard';
 import { WebhooksService } from './webhooks.service';
 
-@SkipThrottle()
 @Controller('webhooks')
 export class WebhooksController {
   constructor(
@@ -27,6 +26,7 @@ export class WebhooksController {
 
   /** Meta webhook verification handshake - supports both /meta and /whatsapp */
   @Public()
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
   @Get(['meta', 'whatsapp'])
   verifyWebhook(
     @Query('hub.mode') mode: string,
@@ -54,6 +54,7 @@ export class WebhooksController {
   /** Meta webhook POST — return 200 fast, process async - supports both /meta and /whatsapp */
   @Public()
   @UseGuards(MetaSignatureGuard)
+  @Throttle({ default: { limit: 600, ttl: 60000 } })
   @Post(['meta', 'whatsapp'])
   @HttpCode(HttpStatus.OK)
   receiveWebhook(@Body() body: any): { status: string } {

@@ -737,8 +737,9 @@ export class ClientsService implements OnModuleInit {
       });
     });
 
-    // 6. Redis suppression key (1 year TTL)
+    // 6. Redis suppression key (1 year TTL) & stats cache invalidation
     await this.redis.set(`consent:suppressed:${id}`, 'OPTED_OUT', 'EX', 86400 * 365);
+    await this.redis?.invalidateCache?.('wt:cache:clients:stats');
 
     // 7. Purge in-flight campaign messages
     if (this.campaignQueue) {
@@ -777,21 +778,67 @@ export class ClientsService implements OnModuleInit {
     );
   }
 
-  async export(filters: QueryClientsDto): Promise<{ jobId: string }> {
+  /**
+   * DPDP Right-to-Data-Portability Export.
+   * Resolves matching clients via findAll (which decrypts PQC-encrypted PII columns),
+   * projects all portable PII & consent fields without exposing internal ciphertext/blind-index columns,
+   * and enqueues the export job with the decrypted records.
+   */
+  async export(filters: QueryClientsDto): Promise<{
+    jobId: string;
+    count: number;
+    records: Array<{
+      id: string;
+      fullName: string;
+      whatsappNumber: string;
+      email: string | null;
+      dateOfBirth: Date | null;
+      communicationConsent: ConsentStatus;
+      categoryTier: CategoryTier;
+      preferredLanguage: string;
+      accountStatus: AccountStatus;
+      createdAt: Date;
+      updatedAt: Date;
+    }>;
+  }> {
+    const { data } = await this.findAll({
+      ...filters,
+      page: filters.page ?? 1,
+      limit: filters.limit ?? 10000,
+    });
+
+    const records = data.map((client) => ({
+      id: client.id,
+      fullName: client.fullName,
+      whatsappNumber: client.whatsappNumber,
+      email: client.email ?? null,
+      dateOfBirth: client.dateOfBirth ?? null,
+      communicationConsent: client.communicationConsent,
+      categoryTier: client.categoryTier,
+      preferredLanguage: client.preferredLanguage,
+      accountStatus: client.accountStatus,
+      createdAt: client.createdAt,
+      updatedAt: client.updatedAt,
+    }));
+
     if (!this.exportQueue) {
       const conn = this.injectedQueueConfig || getRedisConnection(this.config);
       this.exportQueue = new Queue(QUEUE_NAMES.CLIENT_EXPORT, { connection: conn });
     }
     const job = await this.exportQueue.add(
       'export-clients',
-      { filters },
+      { filters, records, total: records.length },
       {
         attempts: 3,
         backoff: { type: 'exponential', delay: 5000 },
       },
     );
 
-    return { jobId: String(job.id) };
+    return {
+      jobId: String(job.id),
+      count: records.length,
+      records,
+    };
   }
 
   /**

@@ -12,6 +12,7 @@ import {
   BadRequestException,
   Res,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { Response } from 'express';
 import { UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -133,6 +134,7 @@ export class CampaignsController {
 
   @Post()
   @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   @HttpCode(HttpStatus.CREATED)
   create(@Body() dto: CreateCampaignDto, @CurrentUser() actor: JwtPayload) {
     return this.campaignsService.create(dto, actor?.sub);
@@ -158,6 +160,7 @@ export class CampaignsController {
 
   @Post([':id/send', ':id/dispatch'])
   @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   dispatch(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() actor: JwtPayload) {
     return this.campaignsService.dispatch(id, actor?.sub);
