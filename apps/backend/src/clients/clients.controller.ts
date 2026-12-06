@@ -107,7 +107,7 @@ export class ClientsController {
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('q') q?: string,
-    @Query('filter') filter?: 'ALL' | 'OPTED_IN' | 'HNI' | 'RETAIL',
+    @Query('filter') filter?: 'ALL' | 'OPTED_IN' | 'HNI' | 'RETAIL' | 'CORPORATE' | 'PROSPECT',
   ) {
     return this.clientsService.getChatList({
       page: page ? parseInt(page, 10) : 1,

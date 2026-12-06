@@ -496,6 +496,7 @@ export function createApiRouter(
       templateOtpCode: normalized.templateOtpCode,
       templateHeaderImageUrl: normalized.templateHeaderImageUrl,
       bypass24hWindow,
+      deferPersist: true,
       metadata: { cloudApiVersion: req.params.version, phoneNumberId: req.params.phoneNumberId },
     });
 

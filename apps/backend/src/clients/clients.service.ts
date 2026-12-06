@@ -716,7 +716,7 @@ export class ClientsService implements OnModuleInit {
     page?: number;
     limit?: number;
     q?: string;
-    filter?: 'ALL' | 'OPTED_IN' | 'HNI' | 'RETAIL';
+    filter?: 'ALL' | 'OPTED_IN' | 'HNI' | 'RETAIL' | 'CORPORATE' | 'PROSPECT';
   }) {
     const page = Math.max(1, query.page || 1);
     const limit = Math.min(100, Math.max(1, query.limit || 40));
@@ -726,15 +726,23 @@ export class ClientsService implements OnModuleInit {
       ...(query.filter === 'OPTED_IN' ? { communicationConsent: ConsentStatus.OPTED_IN } : {}),
       ...(query.filter === 'HNI' ? { categoryTier: CategoryTier.HNI } : {}),
       ...(query.filter === 'RETAIL' ? { categoryTier: CategoryTier.RETAIL } : {}),
+      ...(query.filter === 'CORPORATE' ? { categoryTier: CategoryTier.CORPORATE } : {}),
+      ...(query.filter === 'PROSPECT' ? { categoryTier: CategoryTier.PROSPECT } : {}),
     };
 
     if (query.q?.trim()) {
       const term = query.q.trim();
       const digits = term.replace(/\D/g, '');
+      const strippedZero = digits.replace(/^0+/, '');
+      const last10 = strippedZero.length >= 10 ? strippedZero.slice(-10) : '';
+      const digitVariants = Array.from(
+        new Set([digits, strippedZero, last10].filter((d) => d.length >= 4)),
+      );
       where.OR = [
         { fullName: { contains: term, mode: 'insensitive' } },
+        { email: { contains: term, mode: 'insensitive' } },
         { whatsappNumber: { contains: term, mode: 'insensitive' } },
-        ...(digits.length >= 4 ? [{ whatsappNumber: { contains: digits } }] : []),
+        ...digitVariants.map((d) => ({ whatsappNumber: { contains: d } })),
       ];
     }
 

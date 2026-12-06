@@ -1,6 +1,7 @@
 import * as crypto from 'crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import {
   HybridEncryptedEnvelope,
   HybridKemPrivateKeys,
@@ -147,7 +148,7 @@ export class PqcColumnService {
   }
 
   /**
-   * Deterministic HMAC-SHA-256 blind index for equality lookup (e.g. whatsappNumberHash, emailHash).
+   * Deterministic HMAC-SHA-256 blind index for equality lookup (e.g. emailHash).
    * Never reveals plaintext; requires PQC_BLIND_INDEX_KEY from env/secrets manager.
    */
   computeBlindIndex(value: string): string | null {
@@ -159,6 +160,17 @@ export class PqcColumnService {
     }
     const normalized = value.trim().toLowerCase();
     return crypto.createHmac('sha256', this.blindIndexKey).update(normalized, 'utf8').digest('hex');
+  }
+
+  /**
+   * E.164-normalized HMAC-SHA-256 blind index for phone numbers so local
+   * (e.g. "9876543210") and international ("+919876543210") inputs hash identically.
+   */
+  computePhoneBlindIndex(phone: string): string | null {
+    const trimmed = phone.trim();
+    const parsed = parsePhoneNumberFromString(trimmed, 'IN');
+    const normalized = parsed?.number ?? trimmed.replace(/[^\d+]/g, '');
+    return this.computeBlindIndex(normalized);
   }
 
   encryptColumn(plaintext: string, table: string, rowId: string): { ciphertext: Buffer; kid: string } | null {

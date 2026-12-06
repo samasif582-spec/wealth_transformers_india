@@ -51,27 +51,59 @@ describe('AuthController', () => {
     expect(controller).toBeDefined();
   });
 
-  it('should call authService.login', async () => {
+  it('should call authService.login and set httpOnly refresh cookie', async () => {
     const dto = { email: 'admin@wealthtrade.in', password: 'Password@123' };
     const req = { ip: '127.0.0.1' } as any;
-    const res = await controller.login(dto, req);
+    const resMock = { cookie: jest.fn(), clearCookie: jest.fn() } as any;
+    const res = await controller.login(dto, req, resMock);
 
     expect(authService.login).toHaveBeenCalledWith(dto, '127.0.0.1');
+    expect(resMock.cookie).toHaveBeenCalledWith(
+      'wt_refresh_token',
+      'refresh.token',
+      expect.objectContaining({
+        httpOnly: true,
+        sameSite: 'lax',
+        path: '/api/v1/auth',
+      }),
+    );
     expect(res).toHaveProperty('accessToken');
+    expect(res).not.toHaveProperty('refreshToken');
   });
 
-  it('should call authService.refresh', async () => {
-    const dto = { refreshToken: 'refresh.token' };
-    const res = await controller.refresh(dto);
+  it('should call authService.refresh from cookie first and fallback to body', async () => {
+    const reqWithCookie = { headers: { cookie: 'wt_refresh_token=cookie.refresh.token' } } as any;
+    const resMock = { cookie: jest.fn(), clearCookie: jest.fn() } as any;
+    const res1 = await controller.refresh(reqWithCookie, resMock, { refreshToken: 'body.token' });
 
+    expect(authService.refresh).toHaveBeenCalledWith('cookie.refresh.token');
+    expect(resMock.cookie).toHaveBeenCalledWith(
+      'wt_refresh_token',
+      'new.refresh.token',
+      expect.objectContaining({ httpOnly: true, sameSite: 'lax' }),
+    );
+    expect(res1).toHaveProperty('accessToken');
+    expect(res1).not.toHaveProperty('refreshToken');
+
+    const reqWithoutCookie = { headers: {} } as any;
+    await controller.refresh(reqWithoutCookie, resMock, { refreshToken: 'refresh.token' });
     expect(authService.refresh).toHaveBeenCalledWith('refresh.token');
-    expect(res).toHaveProperty('accessToken');
   });
 
-  it('should call authService.logout', async () => {
-    const res = await controller.logout(mockUserPayload, { refreshToken: 'refresh.token' });
+  it('should call authService.logout and clear refresh cookie', async () => {
+    const req = { headers: { cookie: 'wt_refresh_token=cookie.refresh.token' } } as any;
+    const resMock = { cookie: jest.fn(), clearCookie: jest.fn() } as any;
+    const res = await controller.logout(mockUserPayload, req, resMock, { refreshToken: 'refresh.token' });
 
-    expect(authService.logout).toHaveBeenCalledWith('user-1', 'access-jti-1', 'refresh.token');
+    expect(resMock.clearCookie).toHaveBeenCalledWith(
+      'wt_refresh_token',
+      expect.objectContaining({
+        httpOnly: true,
+        sameSite: 'lax',
+        path: '/api/v1/auth',
+      }),
+    );
+    expect(authService.logout).toHaveBeenCalledWith('user-1', 'access-jti-1', 'cookie.refresh.token');
     expect(res).toEqual({ success: true });
   });
 

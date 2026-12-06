@@ -49,6 +49,9 @@ const STRICT_OPT_IN_KEYWORDS = [
 @Injectable()
 export class WebhooksService {
   private readonly logger = new Logger(WebhooksService.name);
+  private static readonly MAX_CONCURRENT_WEBHOOKS = 10;
+  private activeWebhooks = 0;
+  private readonly webhookWaitQueue: Array<() => void> = [];
 
   constructor(
     private readonly prisma: PrismaService,
@@ -60,11 +63,27 @@ export class WebhooksService {
     @Optional() private readonly metaAdapter?: MetaMessagesAdapter,
   ) {}
 
+  private async acquireWebhookSlot(): Promise<void> {
+    if (this.activeWebhooks < WebhooksService.MAX_CONCURRENT_WEBHOOKS) {
+      this.activeWebhooks++;
+      return;
+    }
+    await new Promise<void>((resolve) => this.webhookWaitQueue.push(resolve));
+    this.activeWebhooks++;
+  }
+
+  private releaseWebhookSlot(): void {
+    this.activeWebhooks = Math.max(0, this.activeWebhooks - 1);
+    const next = this.webhookWaitQueue.shift();
+    if (next) next();
+  }
+
   /**
    * Processes incoming Meta webhook payload asynchronously.
    * Handles delivery status updates (Property P3) and STOP keyword opt-outs.
    */
   async processWebhook(payload: any): Promise<void> {
+    await this.acquireWebhookSlot();
     try {
       // 1. Save raw webhook event
       await this.prisma.webhookEvent.create({
@@ -95,6 +114,8 @@ export class WebhooksService {
       }
     } catch (err: any) {
       this.logger.error(`Error processing Meta webhook: ${err.message}`, err.stack);
+    } finally {
+      this.releaseWebhookSlot();
     }
   }
 

@@ -56,12 +56,15 @@ export class CampaignsService {
     const year = getISTYear();
     const isLeapYear = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
     const matchDates = mmdd === '02-28' && !isLeapYear ? ['02-28', '02-29'] : [mmdd];
+    const months = matchDates.map((d) => Number(d.slice(0, 2)));
+    const days = matchDates.map((d) => Number(d.slice(3, 5)));
 
     const rows = await this.prisma.$queryRaw<Array<{ id: string }>>`
       SELECT id
       FROM clients
       WHERE date_of_birth IS NOT NULL
-        AND TO_CHAR(date_of_birth, 'MM-DD') = ANY(${matchDates})
+        AND EXTRACT(MONTH FROM date_of_birth)::int = ANY(${months})
+        AND EXTRACT(DAY FROM date_of_birth)::int = ANY(${days})
         AND communication_consent = 'OPTED_IN'
         AND deleted_at IS NULL
         AND account_status = 'ACTIVE'

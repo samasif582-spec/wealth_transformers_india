@@ -25,6 +25,7 @@ function parseArg(name: string, fallback: string): string {
 async function main(): Promise<void> {
   const batchSize = Math.max(1, Math.min(1000, Number(parseArg('batch-size', '100')) || 100));
   const dryRun = process.argv.includes('--dry-run');
+  const reindexBlindIndexes = process.argv.includes('--reindex-blind-indexes');
 
   const prisma = new PrismaClient();
   const pqc = new PqcColumnService(new ConfigService());
@@ -36,7 +37,7 @@ async function main(): Promise<void> {
   }
 
   console.log(
-    `🔐 Starting PQC column backfill (kid=${pqc.getActiveKid()}, batchSize=${batchSize}, dryRun=${dryRun})`,
+    `🔐 Starting PQC column backfill (kid=${pqc.getActiveKid()}, batchSize=${batchSize}, dryRun=${dryRun}, reindexBlindIndexes=${reindexBlindIndexes})`,
   );
 
   // 1. Backfill users.totpSecret -> totpSecretEnc
@@ -79,11 +80,19 @@ async function main(): Promise<void> {
   let clientCursor: string | undefined;
   while (true) {
     const clients = await prisma.client.findMany({
-      where: {
-        OR: [{ whatsappNumberEnc: null }, { whatsappNumberHash: null }],
-      },
+      where: reindexBlindIndexes
+        ? {}
+        : {
+            OR: [{ whatsappNumberEnc: null }, { whatsappNumberHash: null }],
+          },
       ...(clientCursor ? { cursor: { id: clientCursor }, skip: 1 } : {}),
-      select: { id: true, whatsappNumber: true, email: true, dateOfBirth: true },
+      select: {
+        id: true,
+        whatsappNumber: true,
+        whatsappNumberEnc: true,
+        email: true,
+        dateOfBirth: true,
+      },
       take: batchSize,
       orderBy: { id: 'asc' },
     });
@@ -93,29 +102,42 @@ async function main(): Promise<void> {
     const batchDigestTokens: string[] = [];
 
     for (const c of clients) {
-      const waHash = pqc.computeBlindIndex(c.whatsappNumber)!;
+      const waHash = pqc.computePhoneBlindIndex(c.whatsappNumber)!;
       const emailHash = c.email ? pqc.computeBlindIndex(c.email) : null;
-      const waEnc = pqc.encryptColumn(c.whatsappNumber, 'clients', c.id)!;
-      const emailEnc = c.email ? pqc.encryptColumn(c.email, 'clients', c.id) : null;
-      const dobIso = c.dateOfBirth ? c.dateOfBirth.toISOString().slice(0, 10) : null;
-      const dobEnc = dobIso ? pqc.encryptColumn(dobIso, 'clients', c.id) : null;
 
-      if (pqc.decryptColumn(waEnc.ciphertext, 'clients', c.id) !== c.whatsappNumber) {
-        throw new Error(`Verification failed for clients:${c.id}`);
-      }
+      if (reindexBlindIndexes && c.whatsappNumberEnc) {
+        if (!dryRun) {
+          await prisma.client.update({
+            where: { id: c.id },
+            data: {
+              whatsappNumberHash: waHash,
+              emailHash,
+            },
+          });
+        }
+      } else {
+        const waEnc = pqc.encryptColumn(c.whatsappNumber, 'clients', c.id)!;
+        const emailEnc = c.email ? pqc.encryptColumn(c.email, 'clients', c.id) : null;
+        const dobIso = c.dateOfBirth ? c.dateOfBirth.toISOString().slice(0, 10) : null;
+        const dobEnc = dobIso ? pqc.encryptColumn(dobIso, 'clients', c.id) : null;
 
-      if (!dryRun) {
-        await prisma.client.update({
-          where: { id: c.id },
-          data: {
-            whatsappNumberHash: waHash,
-            whatsappNumberEnc: waEnc.ciphertext,
-            emailHash,
-            emailEnc: emailEnc?.ciphertext ?? null,
-            dateOfBirthEnc: dobEnc?.ciphertext ?? null,
-            piiKid: waEnc.kid,
-          },
-        });
+        if (pqc.decryptColumn(waEnc.ciphertext, 'clients', c.id) !== c.whatsappNumber) {
+          throw new Error(`Verification failed for clients:${c.id}`);
+        }
+
+        if (!dryRun) {
+          await prisma.client.update({
+            where: { id: c.id },
+            data: {
+              whatsappNumberHash: waHash,
+              whatsappNumberEnc: waEnc.ciphertext,
+              emailHash,
+              emailEnc: emailEnc?.ciphertext ?? null,
+              dateOfBirthEnc: dobEnc?.ciphertext ?? null,
+              piiKid: waEnc.kid,
+            },
+          });
+        }
       }
       batchDigestTokens.push(`${c.id}:${waHash}`);
     }

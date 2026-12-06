@@ -56,10 +56,12 @@ apiClient.interceptors.response.use(
     };
 
     if (error.response?.status === 401 && !originalRequest._retry) {
-      const currentRefreshToken = useAuthStore.getState().refreshToken;
-
-      // If no refresh token is stored or path is login/refresh itself, clear session
-      if (!currentRefreshToken || originalRequest.url?.includes('/auth/login') || originalRequest.url?.includes('/auth/refresh')) {
+      // If path is login/refresh/logout itself, clear session
+      if (
+        originalRequest.url?.includes('/auth/login') ||
+        originalRequest.url?.includes('/auth/refresh') ||
+        originalRequest.url?.includes('/auth/logout')
+      ) {
         useAuthStore.getState().clearSession();
         return Promise.reject(error);
       }
@@ -81,13 +83,13 @@ apiClient.interceptors.response.use(
       isRefreshing = true;
 
       try {
-        const { data } = await axios.post<{ accessToken: string; refreshToken?: string }>(
+        const { data } = await axios.post<{ accessToken: string }>(
           `${API_BASE_URL}/auth/refresh`,
-          { refreshToken: currentRefreshToken },
+          {},
           { withCredentials: true, timeout: 15000 },
         );
 
-        useAuthStore.getState().setTokens(data.accessToken, data.refreshToken);
+        useAuthStore.getState().setTokens(data.accessToken);
         processQueue(null, data.accessToken);
 
         if (originalRequest.headers) {

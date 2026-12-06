@@ -1,4 +1,4 @@
-import { get, set } from 'idb-keyval';
+import { clear, get, set } from 'idb-keyval';
 
 const STATUS_RANK: Record<string, number> = {
   QUEUED: 0,
@@ -71,6 +71,33 @@ export async function setCachedValue<T>(key: string, value: T): Promise<void> {
     await set(key, value);
   } catch {
     // ignore storage quota errors
+  }
+}
+
+/**
+ * Clears all cached PII (messages, chat lists, legacy auth session) from
+ * localStorage and IndexedDB on logout/session clear.
+ */
+export async function clearAllPiiCaches(): Promise<void> {
+  try {
+    for (let i = window.localStorage.length - 1; i >= 0; i--) {
+      const k = window.localStorage.key(i);
+      if (
+        k &&
+        (k.startsWith('wt:msgs:') ||
+          k.startsWith('wt:chat-list:') ||
+          k === 'wt_auth_session')
+      ) {
+        window.localStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // ignore localStorage errors
+  }
+  try {
+    await clear();
+  } catch {
+    // ignore IndexedDB errors
   }
 }
 

@@ -41,6 +41,17 @@ describe('Phase 3 — Column Encryption, Blind Indexes & Hybrid JWTs', () => {
       svcV1.computeBlindIndex('alice@example.com'),
     );
 
+    // E.164 phone blind index normalizes local 10-digit and +91 prefixed numbers identically
+    expect(svcV1.computePhoneBlindIndex('9876543210')).toBe(
+      svcV1.computePhoneBlindIndex('+919876543210'),
+    );
+    expect(svcV1.computePhoneBlindIndex(' +91 98765 43210 ')).toBe(
+      svcV1.computePhoneBlindIndex('+919876543210'),
+    );
+    expect(svcV1.computePhoneBlindIndex('9876543210')).not.toBe(
+      svcV1.computePhoneBlindIndex('+919876543211'),
+    );
+
     // Rotated service with v2 active + v1 in PQC_KEM_KEYS_PREV_JSON decrypts both v1 & v2 rows
     const svcV2 = new PqcColumnService(
       makeConfig({

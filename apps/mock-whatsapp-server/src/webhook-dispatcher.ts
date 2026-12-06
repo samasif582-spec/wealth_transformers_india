@@ -5,6 +5,25 @@ import { URL } from 'url';
 import { store } from './store';
 
 export class WebhookDispatcher {
+  private static readonly MAX_CONCURRENT_WEBHOOKS = 16;
+  private static activeDispatches = 0;
+  private static readonly waitQueue: Array<() => void> = [];
+
+  private static async acquireSlot(): Promise<void> {
+    if (this.activeDispatches < this.MAX_CONCURRENT_WEBHOOKS) {
+      this.activeDispatches++;
+      return;
+    }
+    await new Promise<void>((resolve) => this.waitQueue.push(resolve));
+    this.activeDispatches++;
+  }
+
+  private static releaseSlot(): void {
+    this.activeDispatches = Math.max(0, this.activeDispatches - 1);
+    const next = this.waitQueue.shift();
+    if (next) next();
+  }
+
   public static async dispatchPayload(payload: any): Promise<boolean> {
     if (store.config.dropWebhooks) {
       store.addTrace('WEBHOOK_DISPATCHED', {
@@ -28,50 +47,71 @@ export class WebhookDispatcher {
       payload,
     });
 
+    const retryDelaysMs = [0, 500, 1500];
+    let lastError = 'Network error';
+
+    await this.acquireSlot();
     try {
       const parsedUrl = new URL(webhookUrlStr);
       const isHttps = parsedUrl.protocol === 'https:';
       const transport = isHttps ? https : http;
 
-      await new Promise<void>((resolve, reject) => {
-        const req = transport.request(
-          {
-            hostname: parsedUrl.hostname,
-            port: parsedUrl.port || (isHttps ? 443 : 80),
-            path: parsedUrl.pathname + parsedUrl.search,
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Content-Length': Buffer.byteLength(payloadString),
-              'X-Hub-Signature-256': `sha256=${signature}`,
-              'User-Agent': 'Meta-WhatsApp-Cloud-API-Simulator/1.0',
-            },
-            timeout: 5000,
-          },
-          (res) => {
-            let resData = '';
-            res.on('data', (chunk) => (resData += chunk));
-            res.on('end', () => {
-              if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
-                resolve();
-              } else {
-                reject(new Error(`Webhook endpoint returned HTTP ${res.statusCode}: ${resData}`));
+      for (let attempt = 0; attempt < retryDelaysMs.length; attempt++) {
+        if (retryDelaysMs[attempt] > 0) {
+          await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
+        }
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const req = transport.request(
+              {
+                hostname: parsedUrl.hostname,
+                port: parsedUrl.port || (isHttps ? 443 : 80),
+                path: parsedUrl.pathname + parsedUrl.search,
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'Content-Length': Buffer.byteLength(payloadString),
+                  'X-Hub-Signature-256': `sha256=${signature}`,
+                  'User-Agent': 'Meta-WhatsApp-Cloud-API-Simulator/1.0',
+                },
+                timeout: 10000,
+              },
+              (res) => {
+                let resData = '';
+                res.on('data', (chunk) => (resData += chunk));
+                res.on('end', () => {
+                  if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
+                    resolve();
+                  } else {
+                    reject(new Error(`Webhook endpoint returned HTTP ${res.statusCode}: ${resData}`));
+                  }
+                });
               }
+            );
+
+            req.on('error', (err) => reject(err));
+            req.on('timeout', () => {
+              req.destroy();
+              reject(new Error('Webhook request timed out after 10000ms'));
             });
-          }
-        );
 
-        req.on('error', (err) => reject(err));
-        req.on('timeout', () => {
-          req.destroy();
-          reject(new Error('Webhook request timed out after 5000ms'));
-        });
+            req.write(payloadString);
+            req.end();
+          });
 
-        req.write(payloadString);
-        req.end();
+          return true;
+        } catch (err: any) {
+          lastError = err?.message || 'Network error';
+        }
+      }
+
+      store.addTrace('WEBHOOK_DISPATCHED', {
+        status: 'FAILED',
+        error: lastError,
+        targetUrl: webhookUrlStr,
       });
-
-      return true;
+      console.warn(`[MockWhatsAppServer] Webhook dispatch error: ${lastError}`);
+      return false;
     } catch (err: any) {
       store.addTrace('WEBHOOK_DISPATCHED', {
         status: 'FAILED',
@@ -80,6 +120,8 @@ export class WebhookDispatcher {
       });
       console.warn(`[MockWhatsAppServer] Webhook dispatch error: ${err.message}`);
       return false;
+    } finally {
+      this.releaseSlot();
     }
   }
 

@@ -579,15 +579,27 @@ export class EmulatorEngine {
       if (!this.state.failureInjection) {
         this.state.failureInjection = { ...DEFAULT_FAILURE_INJECTION };
       }
+      const defaultLimits = {
+        ...DEFAULT_RATE_LIMITS,
+        messagesPerSecond: env.rateLimitPerSecond ?? DEFAULT_RATE_LIMITS.messagesPerSecond,
+        messagesPerMinute: env.rateLimitPerMinute ?? DEFAULT_RATE_LIMITS.messagesPerMinute,
+        pairMessagesPerMinute:
+          env.pairRateLimitPerMinute ?? DEFAULT_RATE_LIMITS.pairMessagesPerMinute,
+        dailyTemplateLimit: env.dailyTemplateLimit ?? DEFAULT_RATE_LIMITS.dailyTemplateLimit,
+      };
       if (!this.state.rateLimits) {
-        this.state.rateLimits = {
-          ...DEFAULT_RATE_LIMITS,
-          messagesPerSecond: env.rateLimitPerSecond ?? DEFAULT_RATE_LIMITS.messagesPerSecond,
-          messagesPerMinute: env.rateLimitPerMinute ?? DEFAULT_RATE_LIMITS.messagesPerMinute,
-          pairMessagesPerMinute:
-            env.pairRateLimitPerMinute ?? DEFAULT_RATE_LIMITS.pairMessagesPerMinute,
-          dailyTemplateLimit: env.dailyTemplateLimit ?? DEFAULT_RATE_LIMITS.dailyTemplateLimit,
-        };
+        this.state.rateLimits = defaultLimits;
+      } else {
+        // Migrate stale persisted defaults (e.g. old 1000 dailyTemplateLimit / 600 msg/min / 25 msg/s)
+        if (this.state.rateLimits.dailyTemplateLimit <= 1000) {
+          this.state.rateLimits.dailyTemplateLimit = defaultLimits.dailyTemplateLimit;
+        }
+        if (this.state.rateLimits.messagesPerMinute <= 1000) {
+          this.state.rateLimits.messagesPerMinute = defaultLimits.messagesPerMinute;
+        }
+        if (this.state.rateLimits.messagesPerSecond <= 25) {
+          this.state.rateLimits.messagesPerSecond = defaultLimits.messagesPerSecond;
+        }
       }
       this.state.rateLimitUsage = this.rateLimiter.getSnapshot();
       this.compactLegacyState();
@@ -1585,7 +1597,7 @@ export class EmulatorEngine {
       this.scheduleTimer(() => {
         const current = this.findMessage(message.id);
         if (current && current.status === 'sent') {
-          this.updateMessageReceipt(message.id, 'delivered', undefined, params.deferPersist);
+          this.updateMessageReceipt(message.id, 'delivered', undefined, params.deferPersist ?? true);
         }
       }, deliveredMs);
 
@@ -1593,7 +1605,7 @@ export class EmulatorEngine {
         this.scheduleTimer(() => {
           const current = this.findMessage(message.id);
           if (current && (current.status === 'delivered' || current.status === 'sent')) {
-            this.updateMessageReceipt(message.id, 'read', undefined, params.deferPersist);
+            this.updateMessageReceipt(message.id, 'read', undefined, params.deferPersist ?? true);
           }
         }, Math.max(readMs, deliveredMs + 80));
       }

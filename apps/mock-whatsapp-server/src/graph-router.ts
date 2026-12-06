@@ -148,28 +148,33 @@ const handleSendMessage = async (req: Request, res: Response) => {
   };
   store.messages.push(virtualMsg);
 
-  // Auto-relay outbound message to cloned WhatsApp Web emulator on Port 4020
-  try {
-    fetch(`http://localhost:4020/v20.0/${phoneNumberId}/messages`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer wa-sim-local-dev-token',
-        'X-WA-Sim-UI': '1',
-      },
-      body: JSON.stringify(req.body),
-    })
-      .then(async (r) => {
-        if (!r.ok) {
-          const text = await r.text();
-          console.warn(`[MockWhatsAppServer] Relay to WA-Sim (4020) returned HTTP ${r.status}: ${text}`);
-        }
+  // Auto-relay outbound message to cloned WhatsApp Web emulator only when explicitly enabled
+  const waSimRelayUrl =
+    process.env.WA_SIM_RELAY_URL ||
+    (process.env.ENABLE_WA_SIM_RELAY === 'true' ? 'http://localhost:4020' : '');
+  if (waSimRelayUrl) {
+    try {
+      fetch(`${waSimRelayUrl.replace(/\/+$/, '')}/v20.0/${phoneNumberId}/messages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer wa-sim-local-dev-token',
+          'X-WA-Sim-UI': '1',
+        },
+        body: JSON.stringify(req.body),
       })
-      .catch((err) => {
-        console.warn(`[MockWhatsAppServer] Relay to WA-Sim failed: ${err.message}`);
-      });
-  } catch {
-    // Non-blocking relay
+        .then(async (r) => {
+          if (!r.ok) {
+            const text = await r.text();
+            console.warn(`[MockWhatsAppServer] Relay to WA-Sim returned HTTP ${r.status}: ${text}`);
+          }
+        })
+        .catch((err) => {
+          console.warn(`[MockWhatsAppServer] Relay to WA-Sim failed: ${err.message}`);
+        });
+    } catch {
+      // Non-blocking relay
+    }
   }
 
   // Auto-schedule delivered and read webhooks if enabled

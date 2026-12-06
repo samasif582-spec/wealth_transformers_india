@@ -52,7 +52,11 @@ async function bootstrap(): Promise<void> {
           connectSrc: ["'self'", 'https://sentry.io'],
           imgSrc: ["'self'", 'data:'],
           fontSrc: ["'self'"],
+          objectSrc: ["'none'"],
+          baseUri: ["'self'"],
+          formAction: ["'self'"],
           frameAncestors: ["'none'"],
+          ...(nodeEnv === 'production' ? { upgradeInsecureRequests: [] } : {}),
         },
       },
       hsts: {

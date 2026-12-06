@@ -6,14 +6,30 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   private readonly logger = new Logger(PrismaService.name);
 
   constructor() {
+    const isProd = process.env.NODE_ENV === 'production';
     super({
-      log: [
-        { emit: 'event', level: 'query' },
-        { emit: 'stdout', level: 'info' },
-        { emit: 'stdout', level: 'warn' },
-        { emit: 'stdout', level: 'error' },
-      ],
+      log: isProd
+        ? [
+            { emit: 'stdout', level: 'warn' },
+            { emit: 'stdout', level: 'error' },
+          ]
+        : [
+            { emit: 'event', level: 'query' },
+            { emit: 'stdout', level: 'info' },
+            { emit: 'stdout', level: 'warn' },
+            { emit: 'stdout', level: 'error' },
+          ],
     });
+
+    if (!isProd) {
+      const slowMs = Number(process.env.SLOW_QUERY_THRESHOLD_MS || 100);
+      this.$on('query' as never, (e: { duration: number; query: string }) => {
+        if (e.duration >= slowMs) {
+          // Never log e.params to avoid leaking PII in logs
+          this.logger.warn(`🐢 Slow query (${e.duration}ms): ${e.query}`);
+        }
+      });
+    }
   }
 
   async onModuleInit(): Promise<void> {

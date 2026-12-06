@@ -1,5 +1,6 @@
+import axios from 'axios';
 import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
+import { clearAllPiiCaches } from '../routes/messages/chat-cache';
 
 export type UserRole = 'Super_Admin' | 'Admin';
 
@@ -10,61 +11,112 @@ export interface User {
   role: UserRole;
 }
 
+const getApiBaseUrl = (): string => {
+  const raw = (import.meta.env.VITE_API_BASE_URL as string) || 'http://127.0.0.1:3000/api/v1';
+  const clean = raw.trim().replace(/\/+$/, '');
+  return clean.endsWith('/api/v1') ? clean : `${clean}/api/v1`;
+};
+
 interface AuthState {
   user: User | null;
   activeRole: UserRole | null;
   accessToken: string | null;
-  refreshToken: string | null;
   isAuthenticated: boolean;
-  setUser: (user: User, accessToken: string, refreshToken?: string) => void;
+  isHydrating: boolean;
+  setUser: (user: User, accessToken: string) => void;
   clearSession: () => void;
-  setTokens: (accessToken: string, refreshToken?: string) => void;
+  setTokens: (accessToken: string) => void;
+  hydrateSession: () => Promise<void>;
   switchRole: (role: UserRole) => void;
 }
 
-export const useAuthStore = create<AuthState>()(
-  persist(
-    (set, get) => ({
+export const useAuthStore = create<AuthState>()((set, get) => ({
+  user: null,
+  activeRole: null,
+  accessToken: null,
+  isAuthenticated: false,
+  isHydrating: true,
+  setUser: (user: User, accessToken: string) =>
+    set({
+      user,
+      activeRole: user.role,
+      accessToken,
+      isAuthenticated: true,
+      isHydrating: false,
+    }),
+  clearSession: () => {
+    const token = get().accessToken;
+    set({
       user: null,
       activeRole: null,
       accessToken: null,
-      refreshToken: null,
       isAuthenticated: false,
-      setUser: (user: User, accessToken: string, refreshToken?: string) =>
-        set({
-          user,
-          activeRole: user.role,
-          accessToken,
-          refreshToken: refreshToken || get().refreshToken,
-          isAuthenticated: true,
-        }),
-      clearSession: () => {
-        localStorage.removeItem('wt_auth_session');
-        set({
-          user: null,
-          activeRole: null,
-          accessToken: null,
-          refreshToken: null,
-          isAuthenticated: false,
-        });
-      },
-      setTokens: (accessToken: string, refreshToken?: string) =>
-        set((state) => ({
-          accessToken,
-          refreshToken: refreshToken || state.refreshToken,
-          isAuthenticated: true,
-        })),
-      switchRole: (role: UserRole) =>
-        set((state) => ({
-          activeRole: role,
-          user: state.user
-            ? { ...state.user, role }
-            : { id: 'dev-user', email: 'admin@wealthtrade.in', fullName: 'Dev Admin', role },
-        })),
+      isHydrating: false,
+    });
+    void clearAllPiiCaches();
+    void axios
+      .post(
+        `${getApiBaseUrl()}/auth/logout`,
+        {},
+        {
+          withCredentials: true,
+          timeout: 5000,
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        },
+      )
+      .catch(() => {
+        // Ignore network/401 errors when clearing session
+      });
+  },
+  setTokens: (accessToken: string) =>
+    set({
+      accessToken,
+      isAuthenticated: true,
     }),
-    {
-      name: 'wt_auth_session',
-      storage: createJSONStorage(() => localStorage),
-    },
-  ),
-);
+  hydrateSession: async () => {
+    try {
+      window.localStorage.removeItem('wt_auth_session');
+    } catch {
+      // ignore
+    }
+    if (get().isAuthenticated && get().accessToken) {
+      set({ isHydrating: false });
+      return;
+    }
+    try {
+      const baseUrl = getApiBaseUrl();
+      const { data } = await axios.post<{ accessToken: string }>(
+        `${baseUrl}/auth/refresh`,
+        {},
+        { withCredentials: true, timeout: 10000 },
+      );
+      const { data: user } = await axios.get<User>(`${baseUrl}/auth/me`, {
+        withCredentials: true,
+        timeout: 10000,
+        headers: { Authorization: `Bearer ${data.accessToken}` },
+      });
+      set({
+        user,
+        activeRole: user.role,
+        accessToken: data.accessToken,
+        isAuthenticated: true,
+        isHydrating: false,
+      });
+    } catch {
+      set({
+        user: null,
+        activeRole: null,
+        accessToken: null,
+        isAuthenticated: false,
+        isHydrating: false,
+      });
+    }
+  },
+  switchRole: (role: UserRole) =>
+    set((state) => ({
+      activeRole: role,
+      user: state.user
+        ? { ...state.user, role }
+        : { id: 'dev-user', email: 'admin@wealthtrade.in', fullName: 'Dev Admin', role },
+    })),
+}));

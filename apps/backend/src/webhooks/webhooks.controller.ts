@@ -48,7 +48,9 @@ export class WebhooksController {
   @HttpCode(HttpStatus.OK)
   receiveWebhook(@Body() body: any): { status: string } {
     // Process asynchronously without blocking HTTP 200 response
-    this.webhooksService.processWebhook(body).catch(() => {});
+    this.webhooksService.processWebhook(body).catch((err) => {
+      console.error('[WebhooksController] Unhandled webhook processing error:', err?.message || err);
+    });
     return { status: 'received' };
   }
 }

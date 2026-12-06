@@ -6,10 +6,18 @@ import { ErrorBoundary } from './ui/ErrorBoundary';
 import { ShieldCheck, Wifi } from 'lucide-react';
 
 export const PrivateLayout: React.FC = () => {
-  const { isAuthenticated } = useAuthStore();
+  const { isAuthenticated, isHydrating } = useAuthStore();
 
   // In development, allow bypass if needed for testing
   const isDev = import.meta.env.DEV;
+
+  if (isHydrating && !isDev) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F5F5F7] dark:bg-[#0D0E12]">
+        <div className="w-7 h-7 border-2 border-[#0071E3] border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
 
   if (!isAuthenticated && !isDev) {
     return <Navigate to="/login" replace />;

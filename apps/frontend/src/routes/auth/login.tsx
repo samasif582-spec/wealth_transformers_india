@@ -24,11 +24,10 @@ export const LoginPage: React.FC = () => {
     try {
       const response = await apiClient.post<{
         accessToken: string;
-        refreshToken: string;
         user: { id: string; email: string; fullName: string; role: any };
       }>('/auth/login', { email, password });
 
-      setUser(response.data.user, response.data.accessToken, response.data.refreshToken);
+      setUser(response.data.user, response.data.accessToken);
       navigate('/dashboard');
     } catch (err: any) {
       setError(err.response?.data?.message || 'Access denied. Please verify your corporate email and password.');

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BrowserRouter } from 'react-router-dom';
 import { AppRoutes } from './router';
 import { ToastContainer } from './components/ui/Toast';
@@ -7,6 +7,9 @@ import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { useAuthStore } from './stores/auth.store';
 
 export default function App(): React.ReactElement {
+  useEffect(() => {
+    void useAuthStore.getState().hydrateSession();
+  }, []);
   const [showSplash, setShowSplash] = useState<boolean>(() => {
     if (useAuthStore.getState().isAuthenticated) return false;
     try {

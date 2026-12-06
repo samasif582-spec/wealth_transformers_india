@@ -27,7 +27,7 @@ export function verifyHubSignature256(
   return crypto.timingSafeEqual(a, b);
 }
 
-const MAX_CONCURRENT_WEBHOOKS = 8;
+const MAX_CONCURRENT_WEBHOOKS = 20;
 let activeWebhookDispatches = 0;
 const webhookWaitQueue: Array<() => void> = [];
 
