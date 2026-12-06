@@ -110,5 +110,8 @@ jobs:
         working-directory: apps/frontend
         run: npm run build
 
+      - name: Check frontend bundle budget
+        run: npm run test:budget
+
       - name: Security audit (high+)
         run: npm audit --audit-level=high
