@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - 'feat/**'
+      - main
+  push:
+    branches:
+      - feat/ws2-redis-cache-aside
+      - main
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    name: Build, Lint, Test & Security Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Lint (fail on errors or > 754 warnings)
+        run: npm run lint -- --max-warnings=754
+
+      - name: Validate Prisma schema
+        working-directory: apps/backend
+        run: npx prisma validate
+
+      - name: Generate Prisma client
+        working-directory: apps/backend
+        run: npx prisma generate
+
+      - name: Scoped destructive-migration guard
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+
+          BASE_REF=""
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
+            git fetch origin "${GITHUB_BASE_REF}" --depth=1 || true
+            BASE_REF="origin/${GITHUB_BASE_REF}"
+          elif git rev-parse --verify origin/main >/dev/null 2>&1; then
+            BASE_REF="origin/main"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            BASE_REF="HEAD~1"
+          fi
+
+          if [ -z "${BASE_REF}" ]; then
+            echo "No base ref available for diff; skipping migration guard."
+            exit 0
+          fi
+
+          CHANGED_FILES=$(git diff --diff-filter=AM --name-only "${BASE_REF}...HEAD" 2>/dev/null || git diff --diff-filter=AM --name-only HEAD~1...HEAD 2>/dev/null || true)
+          MIGRATION_FILES=$(echo "${CHANGED_FILES}" | grep -E '^apps/backend/prisma/migrations/.+/migration\.sql$' | grep -v 'rollback\.sql$' || true)
+
+          if [ -z "${MIGRATION_FILES}" ]; then
+            echo "No newly added or modified migration.sql files detected."
+            exit 0
+          fi
+
+          FAILED=0
+          while IFS= read -r file; do
+            [ -z "${file}" ] && continue
+            echo "Checking migration file: ${file}"
+            if grep -niE '\b(DROP[[:space:]]+TABLE|DROP[[:space:]]+COLUMN|TRUNCATE)\b' "${file}"; then
+              echo "::error file=${file}::Destructive SQL statement (DROP TABLE, DROP COLUMN, or TRUNCATE) detected in ${file}"
+              FAILED=1
+            fi
+          done <<< "${MIGRATION_FILES}"
+
+          if [ "${FAILED}" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Typecheck backend
+        working-directory: apps/backend
+        run: npx tsc --noEmit
+
+      - name: Run backend unit tests
+        working-directory: apps/backend
+        run: npx jest
+
+      - name: Run frontend tests
+        working-directory: apps/frontend
+        run: npm test
+
+      - name: Build backend
+        working-directory: apps/backend
+        run: npm run build
+
+      - name: Build frontend
+        working-directory: apps/frontend
+        run: npm run build
+
+      - name: Security audit (high+)
+        run: npm audit --audit-level=high

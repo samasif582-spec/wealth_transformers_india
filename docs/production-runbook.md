@@ -106,3 +106,48 @@ When describing post-quantum cryptography in documentation, release notes, or cu
 
 - **Approved phrasing:** `"quantum-resistant protection for long-lived data"`
 - **Avoid:** Claiming blanket "unbreakable" or "full quantum immunity" across all transport/legacy layers. See [pqc-migration.md](file:///v:/Asif/Whatsapp/docs/pqc-migration.md) and [crypto-inventory.md](file:///v:/Asif/Whatsapp/docs/crypto-inventory.md) for algorithm scope.
+
+---
+
+## 5. Staging Environment & Smoke-Test Execution
+
+### Staging Target & Seed Execution
+
+- **Staging URL:** `https://<STAGING_URL>` (replace with your active staging frontend/API base URL, e.g., `https://staging.example.com`).
+- **Seed data policy:** Staging must **only** be seeded with synthetic, non-PII records (`+919900000001`..`+919900000005`, `Staging Client 1`..`5`). Never restore production dumps or real client PII into staging.
+
+Run the idempotent staging seed against the staging database (`DATABASE_URL` pointing to staging):
+
+```bash
+# Optional: override the default dev/staging seed password ('StagingPass!2026')
+export STAGING_SEED_PASSWORD="<strong-staging-password>"
+
+npm run db:seed:staging --workspace=apps/backend
+```
+
+This upserts:
+- **2 synthetic staff accounts:** `staging.superadmin@example.com` (`Super_Admin`) and `staging.admin@example.com` (`Admin`) with Argon2id-hashed passwords.
+- **5 synthetic non-PII clients:** `Staging Client 1`..`5` (`+919900000001`..`+919900000005`) covering `OPTED_IN`, `OPTED_OUT`, and `PENDING` consent states.
+- **2 approved WhatsApp templates:** `staging_welcome_utility` (`UTILITY`) and `staging_market_update` (`MARKETING`).
+
+### UI Smoke-Test Checklist (Against Staging)
+
+Execute the following verification steps after deploying and seeding staging:
+
+1. **API Health & Readiness:**
+   ```bash
+   curl -sf https://<STAGING_URL>/api/v1/health
+   ```
+   Confirm `status: "ok"` and Postgres + Redis checks report healthy.
+2. **Authentication & RBAC:**
+   - Open `https://<STAGING_URL>` and sign in as `staging.admin@example.com` (and verify `staging.superadmin@example.com` access).
+   - Confirm dashboard loads without console errors or 5xx network responses.
+3. **Clients & Consent Visibility:**
+   - Navigate to **Clients** and confirm `Staging Client 1`..`5` appear with `+919900000001`..`+919900000005`.
+   - Verify consent badges accurately reflect `OPTED_IN`, `OPTED_OUT` (`Staging Client 3`), and `PENDING` (`Staging Client 4`).
+4. **Templates & Campaign Draft Preview:**
+   - Navigate to **Templates** and confirm `staging_welcome_utility` and `staging_market_update` are listed as `APPROVED`.
+   - Create a draft campaign targeting `OPTED_IN` clients and confirm `OPTED_OUT` / `PENDING` clients are excluded from recipient resolution (do **not** dispatch live messages to external numbers).
+5. **Observability & Session Cleanup:**
+   - Confirm Sentry receives staging events with `reqId` correlation (Section 3) and sign out cleanly.
+

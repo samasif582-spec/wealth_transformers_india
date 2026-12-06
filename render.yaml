@@ -1,44 +1,138 @@
 services:
   - type: web
-    name: wt-backend
-    env: docker
-    dockerfilePath: apps/backend/Dockerfile.prod
+    name: wt-whatsapp-backend-staging
+    runtime: docker
+    dockerfilePath: ./apps/backend/Dockerfile.prod
     dockerContext: .
-    region: singapore
-    plan: free
+    branch: feat/ws2-redis-cache-aside
+    autoDeploy: false
     healthCheckPath: /api/v1/health
+    preDeployCommand: npx prisma migrate deploy
+    envVars:
+      - key: NODE_ENV
+        value: staging
+      - key: PORT
+        value: "3000"
+      - key: FORCE_HTTPS
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: JWT_PRIVATE_KEY
+        sync: false
+      - key: JWT_PUBLIC_KEY
+        sync: false
+      - key: JWT_ACCESS_TOKEN_TTL
+        value: "900"
+      - key: JWT_REFRESH_TOKEN_TTL
+        value: "604800"
+      - key: META_APP_SECRET
+        sync: false
+      - key: META_ACCESS_TOKEN
+        sync: false
+      - key: META_PHONE_NUMBER_ID
+        sync: false
+      - key: META_WABA_ID
+        sync: false
+      - key: META_VERIFY_TOKEN
+        sync: false
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET_NAME
+        sync: false
+      - key: R2_ENDPOINT_URL
+        sync: false
+      - key: INTERNAL_API_SECRET
+        sync: false
+      - key: SENTRY_DSN_BACKEND
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: WORKER_CONCURRENCY
+        value: "10"
+      - key: META_MESSAGES_PER_SECOND
+        value: "80"
+      - key: STORAGE_QUOTA_BYTES
+        value: "10737418240"
+
+  - type: web
+    name: wt-whatsapp-backend-production
+    runtime: docker
+    dockerfilePath: ./apps/backend/Dockerfile.prod
+    dockerContext: .
+    branch: main
+    autoDeploy: false
+    healthCheckPath: /api/v1/health
+    preDeployCommand: npx prisma migrate deploy
     envVars:
       - key: NODE_ENV
         value: production
       - key: PORT
-        value: 3000
+        value: "3000"
+      - key: FORCE_HTTPS
+        value: "true"
       - key: DATABASE_URL
-        fromDatabase:
-          name: wt-database
-          property: connectionString
+        sync: false
       - key: REDIS_URL
-        fromService:
-          type: keyvalue
-          name: wt-redis
-          property: connectionString
-      - key: META_BASE_GRAPH_URL
-        value: https://wt-mock-server.onrender.com
-      - key: FRONTEND_URL
-        value: https://wealthtransformersindia.vercel.app
+        sync: false
+      - key: JWT_PRIVATE_KEY
+        sync: false
+      - key: JWT_PUBLIC_KEY
+        sync: false
       - key: JWT_ACCESS_TOKEN_TTL
-        value: 3600
+        value: "900"
       - key: JWT_REFRESH_TOKEN_TTL
-        value: 604800
-
-  - type: keyvalue
-    name: wt-redis
-    region: singapore
-    plan: free
-    ipAllowList: []
-
-databases:
-  - name: wt-database
-    databaseName: wt_whatsapp
-    user: wt_app
-    region: singapore
-    plan: free
+        value: "604800"
+      - key: META_APP_SECRET
+        sync: false
+      - key: META_ACCESS_TOKEN
+        sync: false
+      - key: META_PHONE_NUMBER_ID
+        sync: false
+      - key: META_WABA_ID
+        sync: false
+      - key: META_VERIFY_TOKEN
+        sync: false
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET_NAME
+        sync: false
+      - key: R2_ENDPOINT_URL
+        sync: false
+      - key: INTERNAL_API_SECRET
+        sync: false
+      - key: SENTRY_DSN_BACKEND
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: WORKER_CONCURRENCY
+        value: "10"
+      - key: META_MESSAGES_PER_SECOND
+        value: "80"
+      - key: STORAGE_QUOTA_BYTES
+        value: "10737418240"

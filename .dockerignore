@@ -1,0 +1,28 @@
+# Version control & editor metadata
+.git
+.gitignore
+.DS_Store
+Thumbs.db
+
+# Environment & secret files (never bake into image layers)
+.env
+.env.*
+*.pem
+*.key
+
+# Dependencies & build artifacts
+node_modules
+**/node_modules
+dist
+**/dist
+coverage
+**/coverage
+.next
+**/.next
+.turbo
+
+# Logs & local data
+*.log
+**/*.log
+chat_data
+chat_data/

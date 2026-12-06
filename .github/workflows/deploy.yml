@@ -1,0 +1,67 @@
+name: Deploy
+
+on:
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
+    branches:
+      - feat/ws2-redis-cache-aside
+      - main
+  workflow_dispatch:
+
+jobs:
+  deploy-staging:
+    name: Deploy to Render Staging
+    runs-on: ubuntu-latest
+    environment: staging
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'feat/ws2-redis-cache-aside') ||
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref_name == 'feat/ws2-redis-cache-aside')
+
+    steps:
+      - name: Trigger Render Staging Deploy Hook
+        env:
+          RENDER_STAGING_DEPLOY_HOOK: ${{ secrets.RENDER_STAGING_DEPLOY_HOOK }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RENDER_STAGING_DEPLOY_HOOK}" ]; then
+            echo "::error::RENDER_STAGING_DEPLOY_HOOK secret is not configured."
+            exit 1
+          fi
+          # Render executes `preDeployCommand: npx prisma migrate deploy` (render.yaml)
+          # and Dockerfile.prod runs `npx prisma migrate deploy` at container startup,
+          # failing the deployment if any migration exits non-zero.
+          curl --fail --show-error --silent -X POST "${RENDER_STAGING_DEPLOY_HOOK}"
+          echo "Staging deploy triggered successfully."
+
+  deploy-production:
+    name: Deploy to Render Production
+    runs-on: ubuntu-latest
+    environment: production
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main') ||
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref_name == 'main')
+
+    steps:
+      - name: Trigger Render Production Deploy Hook
+        env:
+          RENDER_PROD_DEPLOY_HOOK: ${{ secrets.RENDER_PROD_DEPLOY_HOOK }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RENDER_PROD_DEPLOY_HOOK}" ]; then
+            echo "::error::RENDER_PROD_DEPLOY_HOOK secret is not configured."
+            exit 1
+          fi
+          # Render executes `preDeployCommand: npx prisma migrate deploy` (render.yaml)
+          # and Dockerfile.prod runs `npx prisma migrate deploy` at container startup,
+          # failing the deployment if any migration exits non-zero.
+          curl --fail --show-error --silent -X POST "${RENDER_PROD_DEPLOY_HOOK}"
+          echo "Production deploy triggered successfully."

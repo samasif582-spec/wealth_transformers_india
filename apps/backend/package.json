@@ -16,6 +16,7 @@
     "db:migrate": "prisma migrate dev",
     "db:migrate:deploy": "prisma migrate deploy",
     "db:seed": "ts-node --project tsconfig.json -r tsconfig-paths/register prisma/seed.ts",
+    "db:seed:staging": "ts-node --project tsconfig.json -r tsconfig-paths/register prisma/seed.staging.ts",
     "db:studio": "prisma studio",
     "db:reset": "prisma migrate reset"
   },
