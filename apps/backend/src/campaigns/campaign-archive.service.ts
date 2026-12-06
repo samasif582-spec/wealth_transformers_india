@@ -6,14 +6,18 @@ import {
   Optional,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
-import * as XLSX from 'xlsx';
 import { stringify } from 'csv-stringify/sync';
-import { jsPDF } from 'jspdf';
 import JSZip from 'jszip';
 import { CampaignStatus, CampaignType, ConsentStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ChatStorageService } from '../clients/chat-storage.service';
 import { getISTDateMMDD, getISTYear } from '../common/utils/ist-date.util';
+import {
+  buildCampaignExcelWorkbook,
+  buildCampaignSummaryPdf,
+  CampaignExportData,
+  resolveTemplateHeaderImage,
+} from './campaign-export-formatter';
 
 export type CampaignJobType = 'EXPORT' | 'DELETE' | 'BACKUP_DELETE';
 export type CampaignJobStatus = 'RUNNING' | 'COMPLETED' | 'FAILED';
@@ -230,6 +234,8 @@ export class CampaignArchiveService {
 
         // 1. metadata.json
         const latestVer = campaign.template?.versions?.[0];
+        const headerMediaUrl = ((latestVer?.variableSchema as Record<string, any> | null)
+          ?.headerMediaUrl as string | undefined) || null;
         folder.file(
           'metadata.json',
           JSON.stringify(
@@ -248,6 +254,9 @@ export class CampaignArchiveService {
                 name: campaign.template?.name,
                 category: campaign.template?.category,
                 language: campaign.template?.language,
+                headerType: latestVer?.headerType ?? null,
+                headerText: latestVer?.headerText ?? null,
+                headerMediaUrl,
                 bodyText: latestVer?.bodyText,
                 footerText: latestVer?.footerText,
               },
@@ -347,95 +356,45 @@ export class CampaignArchiveService {
         const failedCount = logRows.filter((r) => ['FAILED', 'UNDELIVERABLE'].includes(r.deliveryStatus)).length;
         const notDispatchedCount = logRows.filter((r) => r.deliveryStatus === 'NOT_DISPATCHED').length;
 
-        // 3. recipients_and_logs.xlsx
-        const wb = XLSX.utils.book_new();
-        const summarySheet = XLSX.utils.json_to_sheet([
-          {
-            Campaign: campaign.name,
-            Type: campaign.campaignType,
-            Status: campaign.status,
-            Template: campaign.template?.name || '',
-            ResolvedRecipients: campaign.resolvedRecipientCount,
-            ExportedRows: logRows.length,
-            Sent: sentCount,
-            Delivered: deliveredCount,
-            Read: readCount,
-            Failed: failedCount,
-            NotDispatched: notDispatchedCount,
-            EstimatedCostInr: String(campaign.estimatedCostInr || '0'),
-            CreatedAt: campaign.createdAt.toISOString(),
+        const headerImage = await resolveTemplateHeaderImage(headerMediaUrl);
+        const exportData: CampaignExportData = {
+          id: campaign.id,
+          name: campaign.name,
+          campaignType: String(campaign.campaignType),
+          status: String(campaign.status),
+          resolvedRecipientCount: campaign.resolvedRecipientCount,
+          estimatedCostInr: String(campaign.estimatedCostInr || '0'),
+          createdAt: campaign.createdAt.toISOString(),
+          dispatchedAt: campaign.dispatchedAt ? campaign.dispatchedAt.toISOString() : '',
+          completedAt: campaign.completedAt ? campaign.completedAt.toISOString() : '',
+          template: {
+            name: campaign.template?.name || 'N/A',
+            category: String(campaign.template?.category || '-'),
+            language: campaign.template?.language || 'en',
+            headerType: latestVer?.headerType ? String(latestVer.headerType) : null,
+            headerText: latestVer?.headerText || null,
+            headerMediaUrl,
+            bodyText: latestVer?.bodyText || '',
+            footerText: latestVer?.footerText || null,
           },
-        ]);
-        XLSX.utils.book_append_sheet(wb, summarySheet, 'Summary');
+          counts: {
+            sent: sentCount,
+            delivered: deliveredCount,
+            read: readCount,
+            failed: failedCount,
+            notDispatched: notDispatchedCount,
+          },
+          logRows,
+          headerImage,
+        };
 
-        const logsSheet = XLSX.utils.json_to_sheet(
-          logRows.length > 0
-            ? logRows
-            : [{ clientName: 'No eligible recipients', deliveryStatus: 'EMPTY' }],
-        );
-        XLSX.utils.book_append_sheet(wb, logsSheet, 'Delivery Logs');
-        const xlsxBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+        // 3. recipients_and_logs.xlsx (Summary + Embedded Template Preview + Full Delivery Logs)
+        const xlsxBuf = await buildCampaignExcelWorkbook(exportData);
         folder.file('recipients_and_logs.xlsx', xlsxBuf);
 
-        // 4. summary.pdf (formatted report + recipient preview table)
-        const pdf = new jsPDF();
-        pdf.setFillColor(15, 23, 42);
-        pdf.rect(0, 0, 210, 26, 'F');
-        pdf.setTextColor(255, 255, 255);
-        pdf.setFontSize(14);
-        pdf.text('Wealth Transformers India - Campaign Backup Report', 14, 16);
-
-        pdf.setTextColor(30, 41, 59);
-        pdf.setFontSize(10);
-        pdf.text(`Campaign: ${campaign.name}`, 14, 36);
-        pdf.text(`ID: ${campaign.id}`, 14, 42);
-        pdf.text(`Type: ${campaign.campaignType}   |   Status: ${campaign.status}`, 14, 48);
-        pdf.text(`Template: ${campaign.template?.name || 'N/A'} (${campaign.template?.category || '-'})`, 14, 54);
-        pdf.text(
-          `Recipients: ${campaign.resolvedRecipientCount}   |   Sent: ${sentCount}   |   Delivered: ${deliveredCount}   |   Read: ${readCount}   |   Failed: ${failedCount}`,
-          14,
-          62,
-        );
-        pdf.text(`Estimated Cost (INR): Rs. ${String(campaign.estimatedCostInr || '0')} (incl. 18% GST)`, 14, 68);
-
-        const bodyLines = pdf.splitTextToSize(
-          `Message Body: ${latestVer?.bodyText || 'N/A'}`,
-          182,
-        );
-        pdf.text(bodyLines, 14, 78);
-        let yCursor = 78 + bodyLines.length * 5 + 4;
-        if (latestVer?.footerText) {
-          pdf.setTextColor(100, 116, 139);
-          pdf.setFontSize(8.5);
-          const footerLines = pdf.splitTextToSize(`SEBI Footer: ${latestVer.footerText}`, 182);
-          pdf.text(footerLines, 14, yCursor);
-          yCursor += footerLines.length * 4 + 6;
-        }
-
-        pdf.setTextColor(15, 23, 42);
-        pdf.setFontSize(10);
-        pdf.text(
-          `Recipient / Delivery Snapshot (showing ${Math.min(25, logRows.length)} of ${logRows.length} rows):`,
-          14,
-          yCursor,
-        );
-        yCursor += 6;
-        pdf.setFontSize(8);
-        for (const row of logRows.slice(0, 25)) {
-          if (yCursor > 280) {
-            pdf.addPage();
-            yCursor = 16;
-          }
-          pdf.text(
-            `${row.clientName.slice(0, 28)} | ${row.whatsappNumber} | ${row.tier || '-'} | ${row.deliveryStatus}`,
-            14,
-            yCursor,
-          );
-          yCursor += 5;
-        }
-
-        const pdfArrayBuf = pdf.output('arraybuffer');
-        folder.file('summary.pdf', Buffer.from(pdfArrayBuf));
+        // 4. summary.pdf (A4 Landscape: Template Preview Card + Full Paginated Delivery Logs Table)
+        const pdfBuf = buildCampaignSummaryPdf(exportData);
+        folder.file('summary.pdf', pdfBuf);
 
         state.processedCount = i + 1;
         state.percent = Math.round(startPct + ((i + 1) / ids.length) * buildSpan);
