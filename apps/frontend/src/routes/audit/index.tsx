@@ -1,11 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import {
-  ShieldCheck,
   Download,
   Search,
-  Filter,
   Lock,
-  FileCheck,
   RefreshCw,
 } from 'lucide-react';
 import { DataTable, Column } from '../../components/ui/DataTable';
@@ -32,7 +29,7 @@ export interface AuditLogRecord {
 
 export const AuditPage: React.FC = () => {
   const [logs, setLogs] = useState<AuditLogRecord[]>([]);
-  const [totalCount, setTotalCount] = useState<number>(0);
+  const [, setTotalCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
 

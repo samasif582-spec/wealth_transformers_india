@@ -1,13 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import {
-  BarChart3,
-  TrendingUp,
   Download,
-  Calendar,
   Send,
   CheckCircle,
   Eye,
-  AlertTriangle,
   IndianRupee,
   RefreshCw,
 } from 'lucide-react';
@@ -24,8 +20,6 @@ import {
   Cell,
 } from 'recharts';
 import { StatsCard } from '../../components/ui/StatsCard';
-import { DataTable, Column } from '../../components/ui/DataTable';
-import { Badge } from '../../components/ui/Badge';
 import { toast } from '../../components/ui/useToast';
 import { apiClient } from '../../lib/api-client';
 

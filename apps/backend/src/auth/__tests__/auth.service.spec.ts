@@ -42,6 +42,7 @@ describe('AuthService', () => {
         findFirst: jest.fn(),
         findUnique: jest.fn(),
         update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       auditLog: {
         create: jest.fn().mockResolvedValue({ id: 'audit-1' }),
@@ -56,6 +57,7 @@ describe('AuthService', () => {
       setActivity: jest.fn().mockResolvedValue(undefined),
       clearActivity: jest.fn().mockResolvedValue(undefined),
       isSessionExpired: jest.fn().mockResolvedValue(false),
+      setNxEx: jest.fn().mockResolvedValue(true),
     };
 
     jwt = {
@@ -255,10 +257,15 @@ describe('AuthService', () => {
 
       expect(result).toHaveProperty('accessToken');
       expect(result).toHaveProperty('refreshToken');
+      expect(redis.setNxEx).toHaveBeenCalledWith(
+        'wt:refresh:used:old-jti',
+        '1',
+        expect.any(Number),
+      );
       expect(redis.denylistToken).toHaveBeenCalledWith('old-jti', expect.any(Number));
-      expect(prisma.user.update).toHaveBeenCalledWith(
+      expect(prisma.user.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: mockUser.id },
+          where: { id: mockUser.id, refreshTokenHash: hash },
           data: expect.objectContaining({
             refreshTokenHash: expect.any(String),
           }),

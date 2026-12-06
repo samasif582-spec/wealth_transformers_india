@@ -17,6 +17,7 @@ describe('RedisService', () => {
       set: jest.fn().mockResolvedValue('OK'),
       del: jest.fn().mockResolvedValue(1),
       exists: jest.fn().mockResolvedValue(0),
+      eval: jest.fn().mockResolvedValue(1),
       publish: jest.fn().mockResolvedValue(1),
       on: jest.fn(),
     };
@@ -65,17 +66,27 @@ describe('RedisService', () => {
 
   describe('Lockout counter', () => {
     it('should increment lockout and set TTL on first failure', async () => {
-      mockRedisClient.incr.mockResolvedValue(1);
+      mockRedisClient.eval.mockResolvedValue(1);
       const attempts = await service.incrementLockout('user-1', 900);
       expect(attempts).toBe(1);
-      expect(mockRedisClient.incr).toHaveBeenCalledWith('auth:lockout:user-1');
-      expect(mockRedisClient.expire).toHaveBeenCalledWith('auth:lockout:user-1', 900);
+      expect(mockRedisClient.eval).toHaveBeenCalledWith(
+        expect.stringContaining('EXPIRE'),
+        1,
+        'auth:lockout:user-1',
+        900,
+      );
     });
 
     it('should increment lockout without resetting TTL on subsequent failures', async () => {
-      mockRedisClient.incr.mockResolvedValue(3);
+      mockRedisClient.eval.mockResolvedValue(3);
       const attempts = await service.incrementLockout('user-1', 900);
       expect(attempts).toBe(3);
+      expect(mockRedisClient.eval).toHaveBeenCalledWith(
+        expect.stringContaining('INCR'),
+        1,
+        'auth:lockout:user-1',
+        900,
+      );
       expect(mockRedisClient.expire).not.toHaveBeenCalled();
     });
 

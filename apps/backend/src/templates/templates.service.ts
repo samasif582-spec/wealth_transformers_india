@@ -3,7 +3,6 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
-  ForbiddenException,
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
@@ -900,11 +899,9 @@ export class TemplatesService implements OnModuleInit {
 
       const bodyComp = wabaTmpl.components?.find((c: any) => c.type === 'BODY');
       const footerComp = wabaTmpl.components?.find((c: any) => c.type === 'FOOTER');
-      const headerComp = wabaTmpl.components?.find((c: any) => c.type === 'HEADER');
 
       const bodyText = bodyComp?.text || `Automated template: ${wabaTmpl.name}`;
       const footerText = footerComp?.text || null;
-      const headerType = headerComp?.format || 'NONE';
 
       if (existing) {
         await this.prisma.messageTemplate.update({

@@ -30,7 +30,7 @@ describe('RolesGuard', () => {
 
   it('should allow access if no roles are required on the endpoint', () => {
     reflector.getAllAndOverride.mockReturnValue(undefined);
-    mockContext = createContextWithRole('Viewer');
+    mockContext = createContextWithRole(UserRole.Admin);
 
     expect(guard.canActivate(mockContext)).toBe(true);
   });
@@ -49,22 +49,22 @@ describe('RolesGuard', () => {
     expect(guard.canActivate(mockContext)).toBe(true);
   });
 
-  it('should deny Operator from accessing Admin endpoint', () => {
-    reflector.getAllAndOverride.mockReturnValue([UserRole.Admin]);
-    mockContext = createContextWithRole(UserRole.Operator);
+  it('should deny Admin from accessing Super_Admin-only endpoint', () => {
+    reflector.getAllAndOverride.mockReturnValue([UserRole.Super_Admin]);
+    mockContext = createContextWithRole(UserRole.Admin);
 
     expect(() => guard.canActivate(mockContext)).toThrow(ForbiddenException);
   });
 
-  it('should deny Viewer from accessing Operator endpoint', () => {
-    reflector.getAllAndOverride.mockReturnValue([UserRole.Operator]);
-    mockContext = createContextWithRole(UserRole.Viewer);
+  it('should deny unknown role from accessing Admin endpoint', () => {
+    reflector.getAllAndOverride.mockReturnValue([UserRole.Admin]);
+    mockContext = createContextWithRole('UnknownRole');
 
     expect(() => guard.canActivate(mockContext)).toThrow(ForbiddenException);
   });
 
   it('should throw ForbiddenException if user has no role assigned', () => {
-    reflector.getAllAndOverride.mockReturnValue([UserRole.Viewer]);
+    reflector.getAllAndOverride.mockReturnValue([UserRole.Admin]);
     mockContext = createContextWithRole(undefined);
 
     expect(() => guard.canActivate(mockContext)).toThrow(ForbiddenException);

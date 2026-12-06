@@ -108,7 +108,7 @@ export class ApiClient {
   /** HTTP DELETE */
   public delete(endpoint: string): Test {
     const fullPath = this.resolvePath(endpoint);
-    let req = request(this.serverUrl).delete(fullPath);
+    const req = request(this.serverUrl).delete(fullPath);
     return this.applyHeaders(req);
   }
 

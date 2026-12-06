@@ -1,18 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Send,
-  FileText,
-  Users,
-  Calendar,
   CheckCircle2,
   ChevronRight,
   ChevronLeft,
   Sparkles,
   ShieldCheck,
-  AlertCircle,
-  HelpCircle,
-  RefreshCw,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { toast } from '../../components/ui/useToast';

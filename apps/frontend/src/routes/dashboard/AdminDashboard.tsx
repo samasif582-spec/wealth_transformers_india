@@ -7,8 +7,6 @@ import {
   Send,
   Users,
   ShieldCheck,
-  TrendingUp,
-  AlertTriangle,
   Play,
   Pause,
 } from 'lucide-react';

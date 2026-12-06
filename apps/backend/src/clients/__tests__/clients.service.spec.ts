@@ -3,6 +3,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../redis/redis.service';
 import { AuditService } from '../../audit/audit.service';
 import { CsvImportService } from '../csv-import.service';
+import { MetaMessagesAdapter } from '../../templates/meta-messages.adapter';
+import { ChatStorageService } from '../chat-storage.service';
 import { ConfigService } from '@nestjs/config';
 import { CategoryTier, ConsentStatus, AccountStatus } from '@prisma/client';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
@@ -14,6 +16,8 @@ describe('ClientsService', () => {
   let mockAudit: any;
   let mockCsvImport: any;
   let mockConfig: any;
+  let mockMetaAdapter: any;
+  let mockChatStorage: any;
 
   beforeEach(() => {
     mockPrisma = {
@@ -59,6 +63,7 @@ describe('ClientsService', () => {
       set: jest.fn().mockResolvedValue('OK'),
       del: jest.fn().mockResolvedValue(1),
       exists: jest.fn().mockResolvedValue(0),
+      invalidateCache: jest.fn().mockResolvedValue(undefined),
     };
 
     mockAudit = {
@@ -73,12 +78,17 @@ describe('ClientsService', () => {
       get: jest.fn((key: string, defaultVal?: any) => defaultVal ?? 'localhost'),
     };
 
+    mockMetaAdapter = {};
+    mockChatStorage = {};
+
     service = new ClientsService(
       mockPrisma as PrismaService,
       mockRedis as RedisService,
       mockAudit as AuditService,
       mockCsvImport as CsvImportService,
       mockConfig as ConfigService,
+      mockMetaAdapter as MetaMessagesAdapter,
+      mockChatStorage as ChatStorageService,
     );
   });
 

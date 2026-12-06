@@ -4,13 +4,9 @@ import {
   ArrowLeft,
   UploadCloud,
   FileSpreadsheet,
-  CheckCircle2,
-  AlertTriangle,
   Download,
-  RefreshCw,
 } from 'lucide-react';
 import { toast } from '../../components/ui/useToast';
-import { Badge } from '../../components/ui/Badge';
 import { apiClient } from '../../lib/api-client';
 
 export const ClientImportPage: React.FC = () => {

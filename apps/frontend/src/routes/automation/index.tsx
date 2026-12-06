@@ -3,11 +3,8 @@ import {
   Bot,
   Play,
   CheckCircle2,
-  Clock,
   ExternalLink,
   RefreshCw,
-  AlertTriangle,
-  Zap,
 } from 'lucide-react';
 import { Badge } from '../../components/ui/Badge';
 import { toast } from '../../components/ui/useToast';
@@ -49,7 +46,7 @@ export const AutomationPage: React.FC = () => {
   const handleManualTrigger = async (wf: WorkflowMeta) => {
     setTriggeringId(wf.id);
     try {
-      const res = await apiClient.post(`/automation/workflows/${wf.id}/trigger`);
+      await apiClient.post(`/automation/workflows/${wf.id}/trigger`);
       toast.success(
         'Workflow Initiated',
         `${wf.name} triggered successfully via n8n runtime engine`,

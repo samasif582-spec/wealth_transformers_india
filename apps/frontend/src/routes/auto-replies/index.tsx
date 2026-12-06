@@ -57,7 +57,7 @@ const GLASS_CARD =
 const INPUT_CLASS =
   'w-full rounded-2xl bg-black/[0.03] dark:bg-white/[0.06] border border-black/[0.08] dark:border-white/[0.10] px-4 py-3 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0071E3]/40 focus:border-[#0071E3] transition-all';
 
-function parseCommaTags(raw: string, uppercase = false): string[] {
+export function parseCommaTags(raw: string, uppercase = false): string[] {
   return Array.from(
     new Set(
       raw

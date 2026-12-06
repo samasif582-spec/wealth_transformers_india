@@ -1,4 +1,3 @@
-import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
 
@@ -12,8 +11,6 @@ import {
   SimulatorConfig,
   TraceRecord,
 } from './types';
-
-const STATE_FILE = path.join(__dirname, '../data/state.json');
 
 export class StateStore {
   public tenants: VirtualTenant[] = [];

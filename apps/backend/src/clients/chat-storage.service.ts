@@ -581,8 +581,8 @@ export class ChatStorageService implements OnModuleInit {
     let mediaFilesCount = 0;
     let chatJsonBytes = 0;
     let mediaBytes = 0;
-    let hostDiskTotalBytes = 0;
-    let hostDiskFreeBytes = 0;
+    const hostDiskTotalBytes = 0;
+    const hostDiskFreeBytes = 0;
 
     try {
       if (this.prisma) {

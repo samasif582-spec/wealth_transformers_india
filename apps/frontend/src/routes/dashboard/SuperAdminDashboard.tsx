@@ -7,7 +7,6 @@ import {
   HardDrive,
   ShieldCheck,
   Send,
-  AlertCircle,
   Plus,
   Unlock,
   RefreshCw,
@@ -30,12 +29,6 @@ interface UserRecord {
   role: string;
   accountStatus?: string;
   lastLoginAt?: string | null;
-}
-
-interface SuperAdminCache {
-  users: UserRecord[];
-  clientStats: { total: number; optedIn: number; optedOut: number };
-  healthStatus: any;
 }
 
 export const SuperAdminDashboard: React.FC = () => {

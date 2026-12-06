@@ -23,7 +23,6 @@ import {
   ConsentStatus,
   ConsentSource,
   AccountStatus,
-  AuditActionType,
   UserRole,
   Prisma,
   TemplateStatus,

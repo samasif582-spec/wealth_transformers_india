@@ -126,7 +126,7 @@ async function main(): Promise<void> {
   // 3. Approved Message Templates
   console.log('📝 Seeding WhatsApp Meta Templates...');
 
-  const tplBirthday = await prisma.messageTemplate.upsert({
+  await prisma.messageTemplate.upsert({
     where: { name: 'birthday_vip_wishes_v1' },
     update: {},
     create: {

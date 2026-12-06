@@ -212,7 +212,7 @@ export class AutomationService {
       };
     }
 
-    let template = await this.prisma.messageTemplate.findFirst({
+    const template = await this.prisma.messageTemplate.findFirst({
       where: {
         OR: [
           { name: 'daily_birthday_wishes_v1' },
@@ -322,7 +322,7 @@ export class AutomationService {
       ORDER BY full_name ASC
     `;
 
-    let template = await this.prisma.messageTemplate.findFirst({
+    const template = await this.prisma.messageTemplate.findFirst({
       where: {
         OR: [
           { name: 'diwali_special_greeting_v1' },

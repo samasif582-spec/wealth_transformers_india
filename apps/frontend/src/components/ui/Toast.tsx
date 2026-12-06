@@ -10,13 +10,6 @@ const icons: Record<ToastType, React.ReactNode> = {
   info: <Info className="w-5 h-5 text-blue-500" />,
 };
 
-const borderColors: Record<ToastType, string> = {
-  success: 'border-emerald-200 dark:border-emerald-800',
-  error: 'border-rose-200 dark:border-rose-800',
-  warning: 'border-amber-200 dark:border-amber-800',
-  info: 'border-blue-200 dark:border-blue-800',
-};
-
 export const ToastContainer: React.FC = () => {
   const { toasts, removeToast } = useToastStore();
 

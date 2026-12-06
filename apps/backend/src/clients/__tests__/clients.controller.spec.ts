@@ -1,10 +1,16 @@
 import { ClientsController } from '../clients.controller';
 import { ClientsService } from '../clients.service';
+import { ChatStorageService } from '../chat-storage.service';
+import { ChatEventsService } from '../chat-events.service';
+import { RedisService } from '../../redis/redis.service';
 import { UserRole } from '@prisma/client';
 
 describe('ClientsController', () => {
   let controller: ClientsController;
   let mockService: any;
+  let mockChatStorage: any;
+  let mockChatEvents: any;
+  let mockRedis: any;
 
   beforeEach(() => {
     mockService = {
@@ -20,7 +26,18 @@ describe('ClientsController', () => {
       getStats: jest.fn().mockResolvedValue({ byConsent: [], byCategory: [] }),
     };
 
-    controller = new ClientsController(mockService as ClientsService);
+    mockChatStorage = {};
+    mockChatEvents = {};
+    mockRedis = {
+      set: jest.fn().mockResolvedValue('OK'),
+    };
+
+    controller = new ClientsController(
+      mockService as ClientsService,
+      mockChatStorage as ChatStorageService,
+      mockChatEvents as ChatEventsService,
+      mockRedis as RedisService,
+    );
   });
 
   it('findAll should delegate to clientsService.findAll', async () => {
@@ -57,7 +74,7 @@ describe('ClientsController', () => {
   });
 
   it('importClients should forward file to service', async () => {
-    const actor: any = { sub: 'marketing-1', role: UserRole.Marketing_Employee };
+    const actor: any = { sub: 'marketing-1', role: UserRole.Admin };
     const mockFile: any = { buffer: Buffer.from('test'), originalname: 'clients.csv' };
     await controller.importClients(mockFile, actor);
     expect(mockService.import).toHaveBeenCalledWith(mockFile, 'marketing-1');

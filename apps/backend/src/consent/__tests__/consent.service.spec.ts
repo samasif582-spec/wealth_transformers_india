@@ -46,6 +46,8 @@ describe('ConsentService', () => {
       set: jest.fn().mockResolvedValue('OK'),
       del: jest.fn().mockResolvedValue(1),
       exists: jest.fn().mockResolvedValue(0),
+      invalidateCache: jest.fn().mockResolvedValue(undefined),
+      invalidateCachePrefix: jest.fn().mockResolvedValue(undefined),
     };
 
     mockAudit = {
@@ -94,6 +96,7 @@ describe('ConsentService', () => {
         }),
       );
       expect(mockRedis.del).toHaveBeenCalledWith('consent:suppressed:client-1');
+      expect(mockRedis.invalidateCache).toHaveBeenCalledWith('wt:cache:clients:stats');
       expect(mockAudit.log).toHaveBeenCalled();
     });
 

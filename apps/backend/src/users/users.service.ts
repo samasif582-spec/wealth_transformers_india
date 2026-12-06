@@ -6,7 +6,6 @@ import {
   ForbiddenException,
   Logger,
 } from '@nestjs/common';
-import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import {

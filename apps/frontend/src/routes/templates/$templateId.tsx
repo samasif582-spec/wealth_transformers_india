@@ -2,13 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
   ArrowLeft,
-  FileText,
-  CheckCircle,
   RefreshCw,
   ShieldCheck,
-  Send,
-  Eye,
-  Clock,
 } from 'lucide-react';
 import { Badge } from '../../components/ui/Badge';
 import { toast } from '../../components/ui/useToast';
@@ -17,7 +12,7 @@ import { apiClient } from '../../lib/api-client';
 export const TemplateDetailPage: React.FC = () => {
   const { templateId } = useParams<{ templateId: string }>();
   const [template, setTemplate] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+  const [, setLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
 
   const fetchTemplate = async () => {

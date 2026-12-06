@@ -1,10 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import {
   Receipt,
-  AlertTriangle,
   CheckCircle2,
   Share2,
-  TrendingUp,
   Download,
   IndianRupee,
   RefreshCw,

@@ -6,11 +6,9 @@ import {
   Eye,
   Pause,
   Play,
-  RotateCcw,
   CheckCircle,
   Clock,
   Search,
-  Filter,
   RefreshCw,
   X,
   Download,
@@ -25,7 +23,6 @@ import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Modal } from '../../components/ui/Modal';
 import { toast } from '../../components/ui/useToast';
-import { useAuthStore } from '../../stores/auth.store';
 import { apiClient } from '../../lib/api-client';
 
 export interface CampaignRow {
@@ -49,7 +46,6 @@ export interface CampaignRow {
 
 export const CampaignsPage: React.FC = () => {
   const navigate = useNavigate();
-  const { user } = useAuthStore();
   const [campaigns, setCampaigns] = useState<CampaignRow[]>([]);
   const [totalCount, setTotalCount] = useState<number>(0);
   const [optedInReach, setOptedInReach] = useState<number>(0);

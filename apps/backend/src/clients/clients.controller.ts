@@ -25,7 +25,7 @@ import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import { Response, Request } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
-// eslint-disable-next-line @typescript-eslint/no-var-requires
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { diskStorage } = require('multer');
 import * as fs from 'fs';
 import * as path from 'path';

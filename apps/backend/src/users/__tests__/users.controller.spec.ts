@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { UsersController } from '../users.controller';
 import { UsersService } from '../users.service';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { UserRole, AccountStatus } from '@prisma/client';
 
 describe('UsersController', () => {
@@ -17,7 +18,7 @@ describe('UsersController', () => {
     id: 'user-uuid-1',
     email: 'operator@wealthtrade.in',
     fullName: 'Test Operator',
-    role: UserRole.Operator,
+    role: UserRole.Admin,
     accountStatus: AccountStatus.ACTIVE,
   };
 
@@ -51,7 +52,10 @@ describe('UsersController', () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [UsersController],
       providers: [{ provide: UsersService, useValue: usersService }],
-    }).compile();
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
 
     controller = module.get<UsersController>(UsersController);
   });
@@ -65,7 +69,7 @@ describe('UsersController', () => {
       email: 'operator@wealthtrade.in',
       fullName: 'Test Operator',
       password: 'Password@123',
-      role: UserRole.Operator,
+      role: UserRole.Admin,
     };
     const res = await controller.create(dto, mockActor);
     expect(usersService.create).toHaveBeenCalledWith(dto, 'admin-id-1', UserRole.Admin);

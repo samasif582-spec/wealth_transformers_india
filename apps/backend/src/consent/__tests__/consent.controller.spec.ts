@@ -20,7 +20,7 @@ describe('ConsentController', () => {
   });
 
   it('recordConsent should forward payload and actor sub', async () => {
-    const actor: any = { sub: 'operator-1', role: UserRole.Operator };
+    const actor: any = { sub: 'operator-1', role: UserRole.Admin };
     const dto = {
       clientId: 'client-1',
       status: ConsentStatus.OPTED_IN,
@@ -31,7 +31,7 @@ describe('ConsentController', () => {
   });
 
   it('optIn should forward clientId and reason', async () => {
-    const actor: any = { sub: 'operator-1', role: UserRole.Operator };
+    const actor: any = { sub: 'operator-1', role: UserRole.Admin };
     const dto = {
       clientId: 'client-1',
       reason: 'Physical KYC form signed',
@@ -47,7 +47,7 @@ describe('ConsentController', () => {
   });
 
   it('optOut should forward clientId and reason', async () => {
-    const actor: any = { sub: 'operator-1', role: UserRole.Operator };
+    const actor: any = { sub: 'operator-1', role: UserRole.Admin };
     const dto = {
       clientId: 'client-1',
       reason: 'Client requested opt-out',

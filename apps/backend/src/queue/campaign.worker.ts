@@ -21,7 +21,6 @@ import {
   CampaignStatus,
   ConsentStatus,
   DeliveryStatus,
-  TemplateCategory,
   TemplateStatus,
 } from '@prisma/client';
 
@@ -205,7 +204,6 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
     }
 
     // 3. Campaign Status & Regulatory Validation
-    let isMarketing = false;
     if (campaignId) {
       const campaign = await this.prisma.campaign.findUnique({
         where: { id: campaignId },
@@ -246,7 +244,6 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         campaign.campaignType === 'PROMOTIONAL' ||
         campaign.campaignType === 'ANNOUNCEMENT'
       ) {
-        isMarketing = true;
         if (complianceVerified === 'false') {
           this.logger.error(
             `🚨 Statutory Compliance Gate: Marketing campaign ${campaignId} blocked because COMPLIANCE_VERIFIED is false`,
@@ -286,10 +283,6 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
       });
       if (campaignId) await this.checkAndUpdateCampaignCompletion(campaignId);
       return { status: 'DISCARDED', reason: 'TEMPLATE_NOT_APPROVED' };
-    }
-
-    if (template.category === TemplateCategory.MARKETING) {
-      isMarketing = true;
     }
 
     // 5. Build Meta Components Payload

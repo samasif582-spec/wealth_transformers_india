@@ -169,11 +169,13 @@ describe('InternalAutomationController', () => {
       expect(result.clients[0].full_name).toBe('Rajesh Kumar');
     });
 
-    it('should query anniversary clients using Asia/Kolkata date format', async () => {
+    it('should return decommissioned empty response for anniversary clients', async () => {
       const result = await controller.getAnniversaryClients('11-19');
       expect(result.date).toBe('11-19');
       expect(result.timezone).toBe('Asia/Kolkata');
-      expect(result.count).toBe(1);
+      expect(result.count).toBe(0);
+      expect(result.clients).toEqual([]);
+      expect(result.note).toContain('decommissioned');
     });
   });
 
@@ -297,7 +299,7 @@ describe('InternalAutomationController', () => {
 
     it('should normalize nested clients arrays from n8n output', async () => {
       const body = {
-        type: 'ANNIVERSARY',
+        type: 'BIRTHDAY',
         items: [
           {
             date: '11-19',
@@ -317,6 +319,12 @@ describe('InternalAutomationController', () => {
 
       expect(result.processed).toBe(1);
       expect(result.enqueued).toBe(1);
+    });
+
+    it('should reject unsupported automation type such as ANNIVERSARY', async () => {
+      await expect(
+        controller.batchEnqueue({ type: 'ANNIVERSARY', items: [] }),
+      ).rejects.toThrow('Invalid automation type');
     });
   });
 });

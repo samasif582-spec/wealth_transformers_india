@@ -5,12 +5,7 @@ import {
   Upload,
   Plus,
   Search,
-  ShieldCheck,
-  ShieldAlert,
   Trash2,
-  Edit,
-  Eye,
-  Filter,
   RefreshCw,
   Gift,
 } from 'lucide-react';

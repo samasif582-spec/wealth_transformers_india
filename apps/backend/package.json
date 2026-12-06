@@ -7,7 +7,7 @@
     "dev": "nest start --watch",
     "start": "node dist/src/main.js",
     "start:prod": "node dist/src/main.js",
-    "lint": "eslint src --ext .ts",
+    "lint": "eslint src",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",

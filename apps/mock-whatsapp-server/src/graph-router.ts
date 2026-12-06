@@ -8,7 +8,6 @@ export const graphRouter = Router();
 // Handle /:version/:phoneNumberId/messages or /:phoneNumberId/messages
 const handleSendMessage = async (req: Request, res: Response) => {
   const phoneNumberId = req.params.phoneNumberId;
-  const version = req.params.version || 'v20.0';
 
   store.addTrace('INCOMING_API_CALL', {
     method: 'POST',
@@ -62,7 +61,7 @@ const handleSendMessage = async (req: Request, res: Response) => {
   }
 
   // 5. Payload validation
-  const { to, type, template, text } = req.body;
+  const { to, type } = req.body;
   if (!to) {
     return res.status(400).json({
       error: {

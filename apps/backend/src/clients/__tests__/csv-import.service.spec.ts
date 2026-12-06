@@ -39,7 +39,7 @@ Priya Patel,+919999900012,RETAIL,priya@example.com,gu,PENDING`;
 
     expect(result.success).toBe(true);
     expect(result.imported).toBe(2);
-    expect(result.errors).toBeUndefined();
+    expect(result.errors).toEqual([]);
     expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
     expect(mockAudit.log).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -49,45 +49,57 @@ Priya Patel,+919999900012,RETAIL,priya@example.com,gu,PENDING`;
     );
   });
 
-  it('should validate line-by-line and return atomic error report with line numbers starting at 2', async () => {
-    const invalidCsv = `full_name,whatsapp_number,category_tier,email
+  it('should validate line-by-line, import valid rows, and report errors with line numbers starting at 2', async () => {
+    const mixedCsv = `full_name,whatsapp_number,category_tier,email
 A,+919999900011,HNI,test@example.com
-Valid Name,9876543210,SUPER_VIP,malformed_email
+Valid Name,123,SUPER_VIP,malformed_email
 Another Client,+919999900012,RETAIL,ok@example.com`;
 
-    const result = await service.parseAndPersist(invalidCsv, 'invalid.csv', 'admin-user-id');
+    const result = await service.parseAndPersist(mixedCsv, 'mixed.csv', 'admin-user-id');
+
+    expect(result.success).toBe(true);
+    expect(result.imported).toBeGreaterThanOrEqual(1);
+    expect(result.errors).toBeDefined();
+    expect(result.errors!.length).toBeGreaterThanOrEqual(4);
+
+    // Line 2: name too short (1 char)
+    expect(result.errors!.some((e) => e.line === 2 && e.field === 'full_name')).toBe(true);
+    // Line 3: invalid phone, invalid tier SUPER_VIP, malformed email
+    expect(result.errors!.some((e) => e.line === 3 && e.field === 'whatsapp_number')).toBe(true);
+    expect(result.errors!.some((e) => e.line === 3 && e.field === 'category_tier')).toBe(true);
+    expect(result.errors!.some((e) => e.line === 3 && e.field === 'email')).toBe(true);
+
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('should return success: false and skip transaction when zero valid rows exist', async () => {
+    const allInvalidCsv = `full_name,whatsapp_number,category_tier,email
+,123,SUPER_VIP,malformed_email`;
+
+    const result = await service.parseAndPersist(allInvalidCsv, 'all_invalid.csv', 'admin-user-id');
 
     expect(result.success).toBe(false);
     expect(result.imported).toBe(0);
     expect(result.errors).toBeDefined();
     expect(result.errors!.length).toBeGreaterThanOrEqual(3);
-
-    // Line 2: name too short (1 char)
-    expect(result.errors!.some((e) => e.line === 2 && e.field === 'full_name')).toBe(true);
-    // Line 3: phone missing +, invalid tier SUPER_VIP, malformed email
-    expect(result.errors!.some((e) => e.line === 3 && e.field === 'whatsapp_number')).toBe(true);
-    expect(result.errors!.some((e) => e.line === 3 && e.field === 'category_tier')).toBe(true);
-    expect(result.errors!.some((e) => e.line === 3 && e.field === 'email')).toBe(true);
-
-    // Transaction must NEVER be executed when validation errors occur
     expect(mockPrisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it('should detect intra-file duplicate phone numbers and report line-numbered error', async () => {
+  it('should detect intra-file duplicate phone numbers, import first row, and report line-numbered error', async () => {
     const duplicateCsv = `full_name,whatsapp_number,category_tier,email
 First Client,+919999900011,HNI,first@example.com
 Second Client,+919999900011,RETAIL,second@example.com`;
 
     const result = await service.parseAndPersist(duplicateCsv, 'duplicates.csv');
 
-    expect(result.success).toBe(false);
-    expect(result.imported).toBe(0);
+    expect(result.success).toBe(true);
+    expect(result.imported).toBe(1);
     expect(result.errors).toBeDefined();
     const dupError = result.errors!.find(
       (e) => e.line === 3 && e.field === 'whatsapp_number' && e.error.includes('Duplicate phone number'),
     );
     expect(dupError).toBeDefined();
-    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
   });
 
   it('should reject file missing required header columns', async () => {
@@ -109,7 +121,7 @@ Second Client,+919999900011,RETAIL,second@example.com`;
 
     expect(result.success).toBe(true);
     expect(result.imported).toBe(3);
-    expect(result.errors).toBeUndefined();
+    expect(result.errors).toEqual([]);
     expect(mockPrisma.$transaction).toHaveBeenCalled();
   });
 
@@ -122,7 +134,7 @@ Second Client,+919999900011,RETAIL,second@example.com`;
 
     expect(result.success).toBe(true);
     expect(result.imported).toBe(2);
-    expect(result.errors).toBeUndefined();
+    expect(result.errors).toEqual([]);
     expect(mockPrisma.$transaction).toHaveBeenCalled();
   });
 });

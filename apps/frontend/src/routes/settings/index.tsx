@@ -1,17 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import {
   Save,
-  ShieldCheck,
-  Zap,
-  Sliders,
-  DollarSign,
-  Key,
-  Database,
-  Lock,
   RefreshCw,
 } from 'lucide-react';
 import { toast } from '../../components/ui/useToast';
-import { Badge } from '../../components/ui/Badge';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { apiClient } from '../../lib/api-client';
 
