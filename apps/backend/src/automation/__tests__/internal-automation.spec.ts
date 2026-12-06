@@ -70,9 +70,21 @@ describe('InternalAutomationController', () => {
                 deletedAt: null,
                 communicationConsent: ConsentStatus.OPTED_IN,
               }),
+              findMany: jest.fn().mockResolvedValue([
+                {
+                  id: 'client-1',
+                  fullName: 'Rajesh Kumar',
+                  whatsappNumber: '+919876543210',
+                  accountStatus: 'ACTIVE',
+                  deletedAt: null,
+                  communicationConsent: ConsentStatus.OPTED_IN,
+                },
+              ]),
             },
             messageLog: {
               create: jest.fn().mockResolvedValue({}),
+              findMany: jest.fn().mockResolvedValue([]),
+              createMany: jest.fn().mockResolvedValue({ count: 1 }),
             },
             automationRule: {
               findFirst: jest.fn().mockResolvedValue(null),
@@ -104,6 +116,7 @@ describe('InternalAutomationController', () => {
           provide: RedisService,
           useValue: {
             get: jest.fn().mockResolvedValue(null),
+            mget: jest.fn().mockResolvedValue([null, null]),
           },
         },
         {
@@ -116,6 +129,7 @@ describe('InternalAutomationController', () => {
           provide: 'CAMPAIGN_QUEUE',
           useValue: {
             add: jest.fn().mockResolvedValue({ id: 'job-1' }),
+            addBulk: jest.fn().mockResolvedValue([{ id: 'job-1' }]),
           },
         },
       ],
@@ -206,21 +220,37 @@ describe('InternalAutomationController', () => {
       expect(result.skipped).toBe(0);
       expect(result.rejected).toBe(0);
 
-      expect(prisma.messageLog.create).toHaveBeenCalledWith(
+      expect(prisma.messageLog.createMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({
-            clientId: 'client-1',
-            deliveryStatus: DeliveryStatus.QUEUED,
-          }),
+          data: [
+            expect.objectContaining({
+              clientId: 'client-1',
+              deliveryStatus: DeliveryStatus.QUEUED,
+            }),
+          ],
+          skipDuplicates: true,
         }),
       );
     });
 
-    it('should skip duplicate messages in same calendar year when P2002 unique violation occurs', async () => {
-      // Simulate unique constraint violation on idempotency_key
-      const p2002Err: any = new Error('Unique constraint failed on idempotency_key');
-      p2002Err.code = 'P2002';
-      jest.spyOn(prisma.messageLog, 'create').mockRejectedValueOnce(p2002Err);
+    it('should skip duplicate messages in same calendar year when existing idempotency key is found', async () => {
+      const crypto = require('crypto');
+      const year = parseInt(
+        new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric' }).format(
+          new Date(),
+        ),
+        10,
+      );
+      const existingKey = crypto
+        .createHash('sha256')
+        .update(`BIRTHDAY:client-1:${year}`)
+        .digest('hex');
+
+      jest.spyOn(prisma.messageLog, 'findMany').mockResolvedValueOnce([
+        {
+          idempotencyKey: existingKey,
+        } as any,
+      ]);
 
       const body = {
         type: 'BIRTHDAY',
@@ -241,14 +271,16 @@ describe('InternalAutomationController', () => {
     });
 
     it('should reject client if consent is not OPTED_IN or client is suppressed', async () => {
-      jest.spyOn(prisma.client, 'findUnique').mockResolvedValueOnce({
-        id: 'client-1',
-        fullName: 'Rajesh Kumar',
-        whatsappNumber: '+919876543210',
-        accountStatus: 'ACTIVE',
-        deletedAt: null,
-        communicationConsent: ConsentStatus.OPTED_OUT,
-      } as any);
+      jest.spyOn(prisma.client, 'findMany').mockResolvedValueOnce([
+        {
+          id: 'client-1',
+          fullName: 'Rajesh Kumar',
+          whatsappNumber: '+919876543210',
+          accountStatus: 'ACTIVE',
+          deletedAt: null,
+          communicationConsent: ConsentStatus.OPTED_OUT,
+        } as any,
+      ]);
 
       const body = {
         type: 'BIRTHDAY',
@@ -260,7 +292,7 @@ describe('InternalAutomationController', () => {
       expect(result.enqueued).toBe(0);
       expect(result.skipped).toBe(0);
       expect(result.rejected).toBe(1);
-      expect(prisma.messageLog.create).not.toHaveBeenCalled();
+      expect(prisma.messageLog.createMany).not.toHaveBeenCalled();
     });
 
     it('should normalize nested clients arrays from n8n output', async () => {

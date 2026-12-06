@@ -24,6 +24,7 @@ import {
 import { Queue } from 'bullmq';
 import { QUEUE_NAMES, getRedisConnection } from '../queue/queue.constants';
 import { getISTDateMMDD, getISTYear } from '../common/utils/ist-date.util';
+import { SettingsService } from '../settings/settings.service';
 import * as crypto from 'crypto';
 import { CreateCampaignDto } from './dto/create-campaign.dto';
 
@@ -38,6 +39,7 @@ export class CampaignsService {
     private readonly auditService: AuditService,
     private readonly config: ConfigService,
     @Optional() @Inject('QUEUE_CONFIG') private readonly injectedQueueConfig?: any,
+    @Optional() private readonly settingsService?: SettingsService,
   ) {
     try {
       const conn = this.injectedQueueConfig || getRedisConnection(this.config);
@@ -129,11 +131,19 @@ export class CampaignsService {
       initialStatus = CampaignStatus.SCHEDULED;
     }
 
-    // Pricing calculation with 18% GST (Property P8)
+    // Pricing calculation with configured GST
+    const pricing = this.settingsService?.getMetaPricing() ?? {
+      utilityInr: 0.1258,
+      marketingInr: 0.7854,
+      authenticationInr: 0.1258,
+      serviceInr: 0,
+      gstRatePercent: 18,
+    };
     const isMarketing = template.category === 'MARKETING';
-    const baseRate = isMarketing ? 0.7854 : 0.1258;
+    const baseRate = isMarketing ? pricing.marketingInr : pricing.utilityInr;
+    const gstMultiplier = 1 + pricing.gstRatePercent / 100;
     const estimatedCostInr = new Prisma.Decimal(
-      (resolvedRecipientCount * baseRate * 1.18).toFixed(4),
+      (resolvedRecipientCount * baseRate * gstMultiplier).toFixed(4),
     );
 
     const campaign = await this.prisma.campaign.create({

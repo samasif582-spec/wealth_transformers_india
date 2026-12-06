@@ -22,9 +22,11 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
+import { RedisLockService } from '../redis/redis-lock.service';
 import { MetaMessagesAdapter, TemplateComponent } from '../templates/meta-messages.adapter';
 import { ChatStorageService } from '../clients/chat-storage.service';
 import { ChatEventsService } from '../clients/chat-events.service';
+import { SettingsService } from '../settings/settings.service';
 import { getISTDateMMDD, getISTYear } from './internal-automation.controller';
 
 const execAsync = promisify(exec);
@@ -62,6 +64,8 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly chatStorage?: ChatStorageService,
     @Optional() private readonly redis?: RedisService,
     @Optional() private readonly chatEvents?: ChatEventsService,
+    @Optional() private readonly settingsService?: SettingsService,
+    @Optional() private readonly redisLock?: RedisLockService,
   ) {}
 
   onModuleInit() {
@@ -243,11 +247,10 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
       this.addLog('WAKE', 'SUCCESS', msg);
       return { ok: true, status: this.serverStatus, message: msg };
     } catch (err: any) {
-      this.serverStatus = 'RUNNING';
-      this.lastWakeAt = new Date().toISOString();
-      const msg = `Built-in DOB parser active (${err.message?.split('\n')[0] || 'cloud mode'})`;
-      this.addLog('WAKE', 'WARNING', msg);
-      return { ok: true, status: this.serverStatus, message: msg };
+      this.serverStatus = 'SLEEPING';
+      const msg = `Failed to wake n8n (${err?.message?.split('\n')[0] || 'unknown error'})`;
+      this.addLog('WAKE', 'ERROR', msg);
+      return { ok: false, status: this.serverStatus, message: msg };
     }
   }
 
@@ -287,11 +290,10 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
       this.addLog('SLEEP', 'SUCCESS', msg);
       return { ok: true, status: this.serverStatus, message: msg };
     } catch (err: any) {
-      this.serverStatus = 'SLEEPING';
-      this.lastSleepAt = new Date().toISOString();
-      const msg = `Scheduler returned to sleep mode (${err.message?.split('\n')[0] || 'idle'})`;
-      this.addLog('SLEEP', 'WARNING', msg);
-      return { ok: true, status: this.serverStatus, message: msg };
+      this.serverStatus = 'RUNNING';
+      const msg = `Failed to sleep n8n (${err?.message?.split('\n')[0] || 'unknown error'})`;
+      this.addLog('SLEEP', 'ERROR', msg);
+      return { ok: false, status: this.serverStatus, message: msg };
     }
   }
 
@@ -451,7 +453,13 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
     const vSchema = (ver?.variableSchema as any) || {};
     const mediaUrl: string | undefined = vSchema.headerMediaUrl || undefined;
     const mediaId: string | undefined = ver?.headerMediaId || undefined;
-    const baseRate = template.category === 'MARKETING' ? 0.7854 : 0.1258;
+    const pricing = this.settingsService?.getMetaPricing() ?? {
+      utilityInr: 0.1258,
+      marketingInr: 0.7854,
+      gstRatePercent: 18,
+    };
+    const baseRate = template.category === 'MARKETING' ? pricing.marketingInr : pricing.utilityInr;
+    const gstMultiplier = 1 + pricing.gstRatePercent / 100;
     const todayIst = this.getISTDateYYYYMMDD();
 
     const systemUser = await this.prisma.user.findFirst({
@@ -471,7 +479,7 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
         templateId: template.id,
         resolvedRecipientCount: targets.length,
         dispatchedAt: new Date(),
-        estimatedCostInr: (targets.length * baseRate * 1.18).toFixed(4),
+        estimatedCostInr: (targets.length * baseRate * gstMultiplier).toFixed(4),
         createdByUserId: systemUser.id,
       },
     });
@@ -479,17 +487,30 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
     let dispatched = 0;
     let failed = 0;
 
+    // Batch-preload fresh consent + Redis suppression before dispatch loop (eliminates 2N queries)
+    const targetIds = targets.map((t) => t.id);
+    const freshClients = await this.prisma.client.findMany({
+      where: { id: { in: targetIds }, deletedAt: null },
+      select: { id: true, communicationConsent: true },
+    });
+    const consentById = new Map(freshClients.map((fc) => [fc.id, fc.communicationConsent]));
+
+    const suppressedSet = new Set<string>();
+    if (this.redis && targetIds.length > 0) {
+      const suppressionVals = await this.redis
+        .mget(targetIds.map((id) => `consent:suppressed:${id}`))
+        .catch(() => targetIds.map(() => null));
+      targetIds.forEach((id, idx) => {
+        if (suppressionVals[idx]) suppressedSet.add(id);
+      });
+    }
+
+    const messageLogBatch: any[] = [];
+
     for (const c of targets) {
       try {
-        // Re-verify fresh DB consent and Redis suppression immediately before dispatch
-        const freshClient = await this.prisma.client.findFirst({
-          where: { id: c.id, deletedAt: null },
-          select: { communicationConsent: true },
-        });
-        const isSuppressed = this.redis
-          ? await this.redis.get(`consent:suppressed:${c.id}`).catch(() => null)
-          : null;
-        if (!freshClient || freshClient.communicationConsent !== ConsentStatus.OPTED_IN || isSuppressed) {
+        const freshConsent = consentById.get(c.id);
+        if (freshConsent !== ConsentStatus.OPTED_IN || suppressedSet.has(c.id)) {
           this.logger.warn(`Skipping birthday wish for client ${c.id}: consent is not OPTED_IN or suppressed`);
           continue;
         }
@@ -526,23 +547,22 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
         .update(`${campaign.id}:${c.id}:${todayIst}:${Date.now()}`)
         .digest('hex');
 
-      await this.prisma.messageLog.create({
-        data: {
-          campaignId: campaign.id,
-          clientId: c.id,
-          templateId: template.id,
-          templateCategory: template.category,
-          idempotencyKey,
-          metaMessageId: sendRes.wamid || null,
-          deliveryStatus: sendRes.success ? DeliveryStatus.SENT : DeliveryStatus.FAILED,
-          variableValues: { '1': c.fullName },
-          pricingRateInr: baseRate,
-          costInr: (baseRate * 1.18).toFixed(6),
-          dispatchedAt: new Date(),
-          sentAt: sendRes.success ? new Date() : null,
-          failedAt: sendRes.success ? null : new Date(),
-          errorMessage: sendRes.errorMessage || null,
-        },
+      const now = new Date();
+      messageLogBatch.push({
+        campaignId: campaign.id,
+        clientId: c.id,
+        templateId: template.id,
+        templateCategory: template.category,
+        idempotencyKey,
+        metaMessageId: sendRes.wamid || null,
+        deliveryStatus: sendRes.success ? DeliveryStatus.SENT : DeliveryStatus.FAILED,
+        variableValues: { '1': c.fullName },
+        pricingRateInr: baseRate,
+        costInr: (baseRate * gstMultiplier).toFixed(6),
+        dispatchedAt: now,
+        sentAt: sendRes.success ? now : null,
+        failedAt: sendRes.success ? null : now,
+        errorMessage: sendRes.errorMessage || null,
       });
 
       if (this.chatStorage) {
@@ -557,7 +577,6 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
             : undefined;
         const msgStatus = sendRes.success ? 'SENT' : 'FAILED';
         const msgBody = `${headline}${renderedBody}`;
-        const now = new Date();
         const chatItem = {
           id: crypto.randomUUID(),
           type: 'campaign' as const,
@@ -603,6 +622,16 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    if (messageLogBatch.length > 0) {
+      const CHUNK_SIZE = 500;
+      for (let i = 0; i < messageLogBatch.length; i += CHUNK_SIZE) {
+        await this.prisma.messageLog.createMany({
+          data: messageLogBatch.slice(i, i + CHUNK_SIZE),
+          skipDuplicates: true,
+        });
+      }
+    }
+
     await this.prisma.campaign.update({
       where: { id: campaign.id },
       data: { status: CampaignStatus.COMPLETED, completedAt: new Date() },
@@ -625,6 +654,20 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
     if (this.isCycleRunning) {
       return { status: 'BUSY', message: 'Birthday cycle is already running' };
     }
+
+    const LOCK_NAME = 'n8n:daily-birthday-cycle';
+    const LOCK_TTL_MS = 10 * 60 * 1000;
+    let lockToken: string | undefined;
+
+    if (this.redisLock) {
+      const lock = await this.redisLock.acquire(LOCK_NAME, LOCK_TTL_MS);
+      if (!lock.acquired || !lock.token) {
+        this.logger.log('Skipping daily birthday cycle: distributed lock held by another instance');
+        return { status: 'BUSY', message: 'Birthday cycle lock held by another instance' };
+      }
+      lockToken = lock.token;
+    }
+
     this.isCycleRunning = true;
     this.lastRunDateIst = this.getISTDateYYYYMMDD();
 
@@ -661,6 +704,9 @@ export class N8nLifecycleService implements OnModuleInit, OnModuleDestroy {
         await this.sleepN8n().catch((e: any) =>
           this.logger.warn(`Auto-sleep n8n error: ${e?.message || e}`),
         );
+      }
+      if (this.redisLock && lockToken) {
+        await this.redisLock.release(LOCK_NAME, lockToken);
       }
     }
   }

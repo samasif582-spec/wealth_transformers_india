@@ -32,6 +32,7 @@ import {
 } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { QUEUE_NAMES, getRedisConnection } from '../queue/queue.constants';
+import { SettingsService } from '../settings/settings.service';
 import * as crypto from 'crypto';
 
 /**
@@ -89,6 +90,7 @@ export class InternalAutomationController {
     private readonly config: ConfigService,
     @Optional() @Inject('QUEUE_CONFIG') private readonly injectedQueueConfig?: any,
     @Optional() @Inject('CAMPAIGN_QUEUE') private readonly injectedQueue?: Queue,
+    @Optional() private readonly settingsService?: SettingsService,
   ) {
     if (this.injectedQueue) {
       this.campaignQueue = this.injectedQueue;
@@ -330,12 +332,34 @@ export class InternalAutomationController {
     let skippedCount = 0;
     let rejectedCount = 0;
 
-    // 3. Process each client with annual idempotency key
-    for (const client of clientsToProcess) {
-      // Re-validate consent in DB
-      const dbClient = await this.prisma.client.findUnique({
-        where: { id: client.id },
-      });
+    // 3. Batch-preload clients, Redis suppression, and annual idempotency keys
+    const clientIds = clientsToProcess.map((c) => c.id);
+    const dbClients = await this.prisma.client.findMany({
+      where: { id: { in: clientIds } },
+    });
+    const dbClientMap = new Map(dbClients.map((dc) => [dc.id, dc]));
+
+    const suppressedByIdKeys = clientsToProcess.map((c) => `consent:suppressed:${c.id}`);
+    const suppressedPhoneKeys = clientsToProcess.map((c) => {
+      const dbClient = dbClientMap.get(c.id);
+      const phone = dbClient?.whatsappNumber || c.whatsappNumber;
+      return `suppression:${phone}`;
+    });
+    const allSuppressionVals = await this.redis.mget([
+      ...suppressedByIdKeys,
+      ...suppressedPhoneKeys,
+    ]);
+
+    const candidateEntries: Array<{
+      client: { id: string; fullName: string; whatsappNumber: string };
+      dbClient: any;
+      phone: string;
+      idempotencyKey: string;
+    }> = [];
+
+    for (let idx = 0; idx < clientsToProcess.length; idx++) {
+      const client = clientsToProcess[idx];
+      const dbClient = dbClientMap.get(client.id);
 
       if (
         !dbClient ||
@@ -347,67 +371,74 @@ export class InternalAutomationController {
         continue;
       }
 
-      // Check Redis suppression
-      const phone = dbClient.whatsappNumber || client.whatsappNumber;
       const isSuppressed =
-        (await this.redis.get(`consent:suppressed:${client.id}`)) ||
-        (await this.redis.get(`suppression:${phone}`));
-
+        allSuppressionVals[idx] || allSuppressionVals[clientsToProcess.length + idx];
       if (isSuppressed) {
         rejectedCount++;
         continue;
       }
 
-      // Generate deterministic annual idempotency key: SHA256(TYPE:clientId:YEAR)
+      const phone = dbClient.whatsappNumber || client.whatsappNumber;
       const idempotencyKey = crypto
         .createHash('sha256')
         .update(`${rawType}:${client.id}:${currentYear}`)
         .digest('hex');
 
-      try {
-        // Attempt to create MessageLog in QUEUED state.
-        // If this client already received a wish this year, the UNIQUE constraint on idempotency_key throws P2002.
-        await this.prisma.messageLog.create({
-          data: {
-            clientId: client.id,
-            templateId: template.id,
-            templateCategory: template.category,
-            idempotencyKey,
-            deliveryStatus: DeliveryStatus.QUEUED,
-            variableValues: { '1': dbClient.fullName },
-            pricingRateInr: rawType === 'FESTIVAL' ? 0.7854 : 0.1258,
-          },
-        });
+      candidateEntries.push({ client, dbClient, phone, idempotencyKey });
+    }
 
-        // Add job to BullMQ queue if initialized
-        if (this.campaignQueue) {
-          await this.campaignQueue.add(
-            'send-message',
-            {
-              clientId: client.id,
-              phone,
-              clientName: dbClient.fullName,
+    if (candidateEntries.length > 0) {
+      const existingLogs = await this.prisma.messageLog.findMany({
+        where: { idempotencyKey: { in: candidateEntries.map((e) => e.idempotencyKey) } },
+        select: { idempotencyKey: true },
+      });
+      const existingKeySet = new Set(existingLogs.map((l) => l.idempotencyKey));
+
+      const toInsert = candidateEntries.filter((e) => !existingKeySet.has(e.idempotencyKey));
+      skippedCount += candidateEntries.length - toInsert.length;
+
+      if (toInsert.length > 0) {
+        const pricing = this.settingsService?.getMetaPricing() ?? {
+          utilityInr: 0.1258,
+          marketingInr: 0.7854,
+        };
+        const rate = rawType === 'FESTIVAL' ? pricing.marketingInr : pricing.utilityInr;
+        const CHUNK_SIZE = 500;
+        for (let i = 0; i < toInsert.length; i += CHUNK_SIZE) {
+          const chunk = toInsert.slice(i, i + CHUNK_SIZE);
+          const created = await this.prisma.messageLog.createMany({
+            data: chunk.map((e) => ({
+              clientId: e.client.id,
               templateId: template.id,
-              idempotencyKey,
-            },
-            {
-              jobId: idempotencyKey, // BullMQ deduplication by job ID
-              attempts: 5,
-              backoff: { type: 'exponential', delay: 30000 },
-            },
-          );
-        }
+              templateCategory: template.category,
+              idempotencyKey: e.idempotencyKey,
+              deliveryStatus: DeliveryStatus.QUEUED,
+              variableValues: { '1': e.dbClient.fullName },
+              pricingRateInr: rate,
+            })),
+            skipDuplicates: true,
+          });
+          enqueuedCount += created.count;
 
-        enqueuedCount++;
-      } catch (err: any) {
-        // Unique constraint violation: already enqueued/sent in this calendar year
-        if (err.code === 'P2002') {
-          skippedCount++;
-        } else {
-          this.logger.error(
-            `Error enqueuing ${rawType} message for client ${client.id}: ${err.message}`,
-          );
-          rejectedCount++;
+          if (this.campaignQueue) {
+            await this.campaignQueue.addBulk(
+              chunk.map((e) => ({
+                name: 'send-message',
+                data: {
+                  clientId: e.client.id,
+                  phone: e.phone,
+                  clientName: e.dbClient.fullName,
+                  templateId: template.id,
+                  idempotencyKey: e.idempotencyKey,
+                },
+                opts: {
+                  jobId: e.idempotencyKey,
+                  attempts: 5,
+                  backoff: { type: 'exponential', delay: 30000 },
+                },
+              })),
+            );
+          }
         }
       }
     }

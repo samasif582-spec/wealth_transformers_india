@@ -33,20 +33,35 @@ export class AutoReplyController {
   @Get('config')
   @Roles(UserRole.Super_Admin, UserRole.Admin)
   @HttpCode(HttpStatus.OK)
-  getConfig(): AutoReplyConfig {
-    return this.llmReplyService.getActiveConfig();
+  getConfig(): AutoReplyConfig & { version: number } {
+    return {
+      ...this.llmReplyService.getActiveConfig(),
+      version: this.settingsService.getVersion(AUTO_REPLY_SETTING_KEY),
+    };
   }
 
   @Put('config')
   @Roles(UserRole.Super_Admin, UserRole.Admin)
   @HttpCode(HttpStatus.OK)
   async updateConfig(
-    @Body() body: Partial<AutoReplyConfig>,
+    @Body() body: Partial<AutoReplyConfig> & { version?: number },
     @CurrentUser() user: JwtPayload,
-  ): Promise<AutoReplyConfig> {
+  ): Promise<AutoReplyConfig & { version: number }> {
+    const expectedVersion =
+      typeof body?.version === 'number' && Number.isInteger(body.version)
+        ? body.version
+        : undefined;
     const normalized = normalizeAutoReplyConfig(body);
-    await this.settingsService.update(AUTO_REPLY_SETTING_KEY, normalized, user.sub);
-    return normalized;
+    const updated = await this.settingsService.update(
+      AUTO_REPLY_SETTING_KEY,
+      normalized,
+      user.sub,
+      expectedVersion,
+    );
+    return {
+      ...normalized,
+      version: updated.version,
+    };
   }
 
   @Post('test')

@@ -80,57 +80,32 @@ export class ClientsService implements OnModuleInit {
 
   async onModuleInit(): Promise<void> {
     try {
-      const count = await this.prisma.client.count();
-      if (count === 0) {
-        this.logger.log('👥 Initializing verified client directory baseline...');
-        const baseline = [
-          {
-            fullName: 'Vikramaditya Singhania',
-            whatsappNumber: '+919820123456',
-            email: 'vikram.singhania@apexventures.in',
-            dateOfBirth: new Date(Date.UTC(1985, 10, 21)),
-            categoryTier: CategoryTier.RETAIL,
-            communicationConsent: ConsentStatus.OPTED_IN,
-            preferredLanguage: 'en',
-          },
-          {
-            fullName: 'Deepak Mehta',
-            whatsappNumber: '+919825099887',
-            email: 'deepak.mehta@example.com',
-            dateOfBirth: new Date(Date.UTC(1992, 0, 30)),
-            categoryTier: CategoryTier.RETAIL,
-            communicationConsent: ConsentStatus.OPTED_IN,
-            preferredLanguage: 'en',
-          },
-          {
-            fullName: 'Kavita Reddy',
-            whatsappNumber: '+919848011223',
-            email: 'kavita.reddy@example.com',
-            dateOfBirth: new Date(Date.UTC(1984, 5, 14)),
-            categoryTier: CategoryTier.RETAIL,
-            communicationConsent: ConsentStatus.OPTED_IN,
-            preferredLanguage: 'en',
-          },
-          {
-            fullName: 'Sunil Mittal',
-            whatsappNumber: '+919811122233',
-            email: 'sunil.mittal@example.com',
-            dateOfBirth: new Date(Date.UTC(1968, 9, 23)),
-            categoryTier: CategoryTier.RETAIL,
-            communicationConsent: ConsentStatus.OPTED_IN,
-            preferredLanguage: 'en',
-          },
-        ];
+      const isProd = process.env.NODE_ENV === 'production';
+      if (!isProd && process.env.SEED_DEMO_CLIENTS === 'true') {
+        const count = await this.prisma.client.count();
+        if (count === 0) {
+          this.logger.log('👥 Initializing demo client directory baseline (non-prod)...');
+          const baseline = [
+            {
+              fullName: 'Vikramaditya Singhania',
+              whatsappNumber: '+919820123456',
+              email: 'vikram.singhania@apexventures.in',
+              dateOfBirth: new Date(Date.UTC(1985, 10, 21)),
+              categoryTier: CategoryTier.RETAIL,
+              communicationConsent: ConsentStatus.OPTED_IN,
+              preferredLanguage: 'en',
+            },
+          ];
 
-        for (const c of baseline) {
-          await this.prisma.client.create({ data: c });
+          for (const c of baseline) {
+            await this.prisma.client.create({ data: c });
+          }
         }
-        this.logger.log(`✅ Seeded ${baseline.length} baseline verified clients.`);
       }
       void this.ensurePerformanceIndexes();
       void this.backfillClientChatSummaries();
     } catch (err: any) {
-      this.logger.warn(`Could not seed/backfill clients: ${err.message}`);
+      this.logger.warn(`Could not initialize clients module: ${err.message}`);
     }
   }
 
@@ -396,7 +371,9 @@ export class ClientsService implements OnModuleInit {
   async update(id: string, dto: UpdateClientDto, actorUserId?: string): Promise<Client> {
     const existing = await this.findOne(id);
 
-    const updateData: Prisma.ClientUpdateInput = {};
+    const updateData: Prisma.ClientUpdateManyMutationInput = {
+      version: { increment: 1 },
+    };
 
     if (dto.fullName !== undefined || dto.name !== undefined) {
       updateData.fullName = dto.fullName || dto.name;
@@ -441,11 +418,32 @@ export class ClientsService implements OnModuleInit {
       updateData.whatsappNumber = newPhone;
     }
 
-    const updated = await this.prisma.client.update({
-      where: { id },
-      data: updateData,
-      include: { tags: true },
-    });
+    let updated: Client;
+    if (dto.version !== undefined) {
+      const result = await this.prisma.client.updateMany({
+        where: { id, version: dto.version },
+        data: updateData,
+      });
+      if (result.count === 0) {
+        throw new ConflictException(
+          'Record was modified by another operator. Reload and retry.',
+        );
+      }
+      const reloaded = await this.prisma.client.findUnique({
+        where: { id },
+        include: { tags: true },
+      });
+      if (!reloaded) {
+        throw new NotFoundException(`Client ${id} not found`);
+      }
+      updated = reloaded;
+    } else {
+      updated = await this.prisma.client.update({
+        where: { id },
+        data: updateData,
+        include: { tags: true },
+      });
+    }
 
     if (
       dto.communicationConsent !== undefined &&

@@ -125,10 +125,11 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     }
   },
   switchRole: (role: UserRole) =>
-    set((state) => ({
-      activeRole: role,
-      user: state.user
-        ? { ...state.user, role }
-        : { id: 'dev-user', email: 'admin@wealthtrade.in', fullName: 'Dev Admin', role },
-    })),
+    set((state) => {
+      if (!state.user) return state;
+      return {
+        activeRole: role,
+        user: { ...state.user, role },
+      };
+    }),
 }));

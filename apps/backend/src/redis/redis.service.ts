@@ -88,16 +88,85 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  async mget(keys: string[]): Promise<(string | null)[]> {
+    if (keys.length === 0) return [];
+    try {
+      return await this.client.mget(...keys);
+    } catch {
+      return keys.map(() => null);
+    }
+  }
+
   // ─── Lockout Counter ────────────────────────────────────────────────────────
   // Key: auth:lockout:{userId}
   // 5 failed attempts in 15m locks account for 900s
+  private static readonly LOCKOUT_INCR_LUA = `
+    local c = redis.call('INCR', KEYS[1])
+    if c == 1 then
+      redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+    end
+    return c
+  `;
+
+  private static readonly GETDEL_LUA = `
+    local v = redis.call('GET', KEYS[1])
+    if v then
+      redis.call('DEL', KEYS[1])
+    end
+    return v
+  `;
+
   async incrementLockout(userId: string, ttlSeconds = 900): Promise<number> {
     const key = `auth:lockout:${userId}`;
-    const count = await this.client.incr(key);
-    if (count === 1) {
-      await this.client.expire(key, ttlSeconds);
+    const ttl = Math.max(1, Math.floor(ttlSeconds));
+    const res = await this.client.eval(
+      RedisService.LOCKOUT_INCR_LUA,
+      1,
+      key,
+      ttl,
+    );
+    return Number(res);
+  }
+
+  /**
+   * Atomically sets a key only if it does not exist, with a millisecond TTL.
+   * Returns true if the key was acquired, false if it already existed.
+   */
+  async setNxPx(key: string, value: string, ttlMs: number): Promise<boolean> {
+    const res = await this.client.set(
+      key,
+      value,
+      'PX',
+      Math.max(1, Math.floor(ttlMs)),
+      'NX',
+    );
+    return res === 'OK';
+  }
+
+  /**
+   * Atomically sets a key only if it does not exist, with a second TTL.
+   * Returns true if the key was acquired, false if it already existed.
+   */
+  async setNxEx(key: string, value: string, ttlSeconds: number): Promise<boolean> {
+    const res = await this.client.set(
+      key,
+      value,
+      'EX',
+      Math.max(1, Math.floor(ttlSeconds)),
+      'NX',
+    );
+    return res === 'OK';
+  }
+
+  /**
+   * Atomically gets and deletes a key (single-use ticket redemption).
+   */
+  async getDel(key: string): Promise<string | null> {
+    if (typeof (this.client as unknown as { getdel?: (k: string) => Promise<string | null> }).getdel === 'function') {
+      return (this.client as unknown as { getdel: (k: string) => Promise<string | null> }).getdel(key);
     }
-    return count;
+    const res = await this.client.eval(RedisService.GETDEL_LUA, 1, key);
+    return typeof res === 'string' ? res : null;
   }
 
   async getLockout(userId: string): Promise<number> {

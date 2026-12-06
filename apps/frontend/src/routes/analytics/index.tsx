@@ -80,8 +80,8 @@ export const AnalyticsPage: React.FC = () => {
   const totalDelivered = timeSeries.reduce((acc, item) => acc + (item.delivered || 0), 0);
   const totalRead = timeSeries.reduce((acc, item) => acc + (item.read || 0), 0);
   const totalCost = timeSeries.reduce((acc, item) => acc + (item.costInr || 0), 0);
-  const deliveryPct = totalSent > 0 ? ((totalDelivered / totalSent) * 100).toFixed(1) : '100.0';
-  const readPct = totalDelivered > 0 ? ((totalRead / totalDelivered) * 100).toFixed(1) : '85.4';
+  const deliveryPct = totalSent > 0 ? ((totalDelivered / totalSent) * 100).toFixed(1) : '0.0';
+  const readPct = totalDelivered > 0 ? ((totalRead / totalDelivered) * 100).toFixed(1) : '0.0';
 
   const gstCost = totalCost * 0.18;
   const grandTotalSpend = totalCost + gstCost;

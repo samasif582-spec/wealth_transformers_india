@@ -62,8 +62,8 @@ Thank you for reaching out to Wealth Transformers India Pvt Ltd.
 
 For personalized investment advisory, SEBI compliance queries, or detailed account support, please connect directly with our designated authority desk:
 
-📞 **Support Desk:** +91-22-4890-XXXX
-📧 **Compliance & Support:** support@wealthtransformers.in
+📞 **Support Desk:** ${process.env.SUPPORT_PHONE || '+91 22 6987 5400'}
+📧 **Compliance & Support:** ${process.env.SUPPORT_EMAIL || 'support@wealthtransformers.in'}
 🕒 **Hours:** Monday – Friday, 9:00 AM – 6:00 PM IST
 
 A senior representative will review your message and assist you shortly.`,

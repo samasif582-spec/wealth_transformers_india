@@ -5,6 +5,8 @@ import {
   IsEnum,
   IsArray,
   IsDateString,
+  IsInt,
+  Min,
   MaxLength,
   MinLength,
 } from 'class-validator';
@@ -75,4 +77,9 @@ export class UpdateClientDto {
   @IsArray()
   @IsString({ each: true })
   tags?: string[];
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  version?: number;
 }

@@ -39,6 +39,7 @@ interface AutoReplyConfig {
   stopConfirmationMessage: string;
   startConfirmationMessage: string;
   faqRules: FaqRule[];
+  version?: number;
 }
 
 interface SimulationResult {
@@ -74,6 +75,7 @@ export const AutoRepliesPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<EditorTab>('greeting');
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  const [conflictError, setConflictError] = useState<string | null>(null);
 
   const [greetingTriggersText, setGreetingTriggersText] = useState('');
   const [escalationKeywordsText, setEscalationKeywordsText] = useState('');
@@ -89,6 +91,7 @@ export const AutoRepliesPage: React.FC = () => {
     setSavedSnapshot(JSON.stringify(data));
     setGreetingTriggersText(data.greetingTriggers.join(', '));
     setEscalationKeywordsText(data.escalationKeywords.join(', '));
+    setConflictError(null);
   };
 
   const fetchConfig = async () => {
@@ -129,7 +132,13 @@ export const AutoRepliesPage: React.FC = () => {
       hydrateForm(data);
       toast.success('Auto-reply templates & FAQ rules saved live.');
     } catch (err: any) {
-      toast.error(err.response?.data?.message || 'Failed to save configuration.');
+      if (err.response?.status === 409) {
+        const msg = 'Record changed by another operator — reload and retry';
+        setConflictError(msg);
+        toast.error(msg);
+      } else {
+        toast.error(err.response?.data?.message || 'Failed to save configuration.');
+      }
     } finally {
       setIsSaving(false);
     }
@@ -259,6 +268,35 @@ export const AutoRepliesPage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Optimistic Locking Conflict Banner */}
+      {conflictError && (
+        <div
+          role="alert"
+          className="rounded-2xl bg-amber-500/12 border border-amber-500/30 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-amber-800 dark:text-amber-200"
+        >
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span className="font-medium">{conflictError}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={fetchConfig}
+              className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white transition-colors cursor-pointer"
+            >
+              Reload Latest
+            </button>
+            <button
+              type="button"
+              onClick={() => setConflictError(null)}
+              className="px-3 py-1.5 rounded-full text-xs font-medium bg-black/[0.06] dark:bg-white/[0.10] hover:bg-black/[0.1] transition-colors cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Apple Segmented Control */}
       <div className="flex items-center justify-between flex-wrap gap-3">

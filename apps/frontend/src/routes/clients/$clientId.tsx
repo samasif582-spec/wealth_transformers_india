@@ -11,6 +11,10 @@ import {
   Phone,
   FileCheck,
   RefreshCw,
+  Pencil,
+  Save,
+  X,
+  AlertTriangle,
 } from 'lucide-react';
 import { Badge } from '../../components/ui/Badge';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
@@ -24,6 +28,17 @@ export const ClientDetailPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [confirmOptOutOpen, setConfirmOptOutOpen] = useState(false);
   const [updatingConsent, setUpdatingConsent] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [conflictError, setConflictError] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState({
+    fullName: '',
+    whatsappNumber: '',
+    email: '',
+    categoryTier: 'RETAIL',
+    preferredLanguage: 'en',
+    dateOfBirth: '',
+  });
 
   const fetchClientProfile = async () => {
     if (!clientId) return;
@@ -35,7 +50,17 @@ export const ClientDetailPage: React.FC = () => {
       ]);
 
       if (clientRes.status === 'fulfilled') {
-        setClient(clientRes.value.data);
+        const loaded = clientRes.value.data;
+        setClient(loaded);
+        setConflictError(null);
+        setEditForm({
+          fullName: loaded?.fullName || '',
+          whatsappNumber: loaded?.whatsappNumber || '',
+          email: loaded?.email || '',
+          categoryTier: loaded?.categoryTier || 'RETAIL',
+          preferredLanguage: loaded?.preferredLanguage || 'en',
+          dateOfBirth: loaded?.dateOfBirth ? String(loaded.dateOfBirth).slice(0, 10) : '',
+        });
       }
       if (consentRes.status === 'fulfilled') {
         setConsentHistory(Array.isArray(consentRes.value.data) ? consentRes.value.data : []);
@@ -83,6 +108,44 @@ export const ClientDetailPage: React.FC = () => {
     }
   };
 
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!clientId || !client) return;
+    setSavingProfile(true);
+    try {
+      const payload: Record<string, unknown> = {
+        fullName: editForm.fullName.trim(),
+        whatsappNumber: editForm.whatsappNumber.trim(),
+        categoryTier: editForm.categoryTier,
+        preferredLanguage: editForm.preferredLanguage.trim() || 'en',
+      };
+      if (editForm.email.trim()) {
+        payload.email = editForm.email.trim();
+      }
+      if (editForm.dateOfBirth) {
+        payload.dateOfBirth = editForm.dateOfBirth;
+      }
+      if (typeof client.version === 'number') {
+        payload.version = client.version;
+      }
+      const { data } = await apiClient.patch(`/clients/${clientId}`, payload);
+      setClient(data);
+      setConflictError(null);
+      setIsEditing(false);
+      toast.success('Client Updated', 'Client profile saved successfully.');
+    } catch (err: any) {
+      if (err.response?.status === 409) {
+        const msg = 'Record changed by another operator — reload and retry';
+        setConflictError(msg);
+        toast.error('Conflict', msg);
+      } else {
+        toast.error('Update Failed', err.response?.data?.message || err.message || 'Could not update client.');
+      }
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
       <div>
@@ -104,6 +167,26 @@ export const ClientDetailPage: React.FC = () => {
             <p className="text-xs text-slate-400 dark:text-slate-500 font-mono mt-1">ID: {clientId}</p>
           </div>
           <div className="flex items-center gap-2">
+            {client && !isErased && !isEditing && (
+              <button
+                type="button"
+                onClick={() => {
+                  setConflictError(null);
+                  setEditForm({
+                    fullName: client.fullName || '',
+                    whatsappNumber: client.whatsappNumber || '',
+                    email: client.email || '',
+                    categoryTier: client.categoryTier || 'RETAIL',
+                    preferredLanguage: client.preferredLanguage || 'en',
+                    dateOfBirth: client.dateOfBirth ? String(client.dateOfBirth).slice(0, 10) : '',
+                  });
+                  setIsEditing(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" /> Edit Profile
+              </button>
+            )}
             {client && !isErased && (
               <button
                 type="button"
@@ -138,6 +221,115 @@ export const ClientDetailPage: React.FC = () => {
 
       {/* Profile Details Card */}
       <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-6">
+        {conflictError && (
+          <div
+            role="alert"
+            className="rounded-xl bg-amber-500/12 border border-amber-500/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-200"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span className="font-semibold">{conflictError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void fetchClientProfile()}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white transition-colors cursor-pointer shrink-0"
+            >
+              Reload Latest
+            </button>
+          </div>
+        )}
+
+        {isEditing ? (
+          <form onSubmit={handleSaveProfile} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">Full Name</label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={150}
+                  value={editForm.fullName}
+                  onChange={(e) => setEditForm({ ...editForm, fullName: e.target.value })}
+                  className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">WhatsApp Number</label>
+                <input
+                  type="text"
+                  required
+                  minLength={8}
+                  maxLength={20}
+                  value={editForm.whatsappNumber}
+                  onChange={(e) => setEditForm({ ...editForm, whatsappNumber: e.target.value })}
+                  className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm font-mono text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">Email Address</label>
+                <input
+                  type="email"
+                  value={editForm.email}
+                  onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+                  className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">Category Tier</label>
+                <select
+                  value={editForm.categoryTier}
+                  onChange={(e) => setEditForm({ ...editForm, categoryTier: e.target.value })}
+                  className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                >
+                  <option value="RETAIL">RETAIL</option>
+                  <option value="HNI">HNI</option>
+                  <option value="CORPORATE">CORPORATE</option>
+                  <option value="VIP">VIP</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">Preferred Language</label>
+                <input
+                  type="text"
+                  maxLength={5}
+                  value={editForm.preferredLanguage}
+                  onChange={(e) => setEditForm({ ...editForm, preferredLanguage: e.target.value })}
+                  className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">Date of Birth</label>
+                <input
+                  type="date"
+                  value={editForm.dateOfBirth}
+                  onChange={(e) => setEditForm({ ...editForm, dateOfBirth: e.target.value })}
+                  className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsEditing(false);
+                  setConflictError(null);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" /> Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingProfile}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" /> {savingProfile ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        ) : (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
           <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl">
             <span className="text-slate-400 dark:text-slate-400 block font-semibold uppercase flex items-center gap-1.5 mb-1">
@@ -166,6 +358,7 @@ export const ClientDetailPage: React.FC = () => {
             </span>
           </div>
         </div>
+        )}
 
         {/* Consent Timeline */}
         <div className="space-y-3 pt-4 border-t border-slate-100 dark:border-slate-800">

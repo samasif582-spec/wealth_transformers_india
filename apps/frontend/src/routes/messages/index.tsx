@@ -352,6 +352,7 @@ export const CustomMessagesPage: React.FC = () => {
     if (!accessToken || !base) return;
 
     let closed = false;
+    let connecting = false;
     let es: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let lastEventAt = Date.now();
@@ -408,46 +409,64 @@ export const CustomMessagesPage: React.FC = () => {
       }
     };
 
-    const connect = () => {
-      if (closed) return;
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      if (es) {
-        es.close();
-        es = null;
-      }
+    const connect = async () => {
+      if (closed || connecting) return;
+      connecting = true;
+      try {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        if (es) {
+          es.close();
+          es = null;
+        }
 
-      const instance = new EventSource(`${base}/clients/events?token=${encodeURIComponent(accessToken)}`);
-      es = instance;
-
-      instance.onopen = () => {
+        const ticketRes = await apiClient.post<{ ticket: string; expiresIn: number }>(
+          '/clients/events/ticket',
+        );
         if (closed) return;
-        sseConnectedRef.current = true;
-        lastEventAt = Date.now();
-        if (hasConnectedOnce) {
-          void refetchChats();
-          if (selectedClientRef.current?.id) {
-            void refetchMessages();
+
+        const ticket = ticketRes.data?.ticket;
+        if (!ticket) {
+          throw new Error('Missing SSE ticket');
+        }
+
+        const instance = new EventSource(
+          `${base}/clients/events?ticket=${encodeURIComponent(ticket)}`,
+        );
+        if (closed) {
+          instance.close();
+          return;
+        }
+        es = instance;
+
+        instance.onopen = () => {
+          if (closed) return;
+          sseConnectedRef.current = true;
+          lastEventAt = Date.now();
+          if (hasConnectedOnce) {
+            void refetchChats();
+            if (selectedClientRef.current?.id) {
+              void refetchMessages();
+            }
           }
-        }
-        hasConnectedOnce = true;
-      };
+          hasConnectedOnce = true;
+        };
 
-      instance.onerror = () => {
-        sseConnectedRef.current = false;
-        instance.close();
-        if (es === instance) es = null;
-        if (!closed && !reconnectTimer) {
-          reconnectTimer = setTimeout(() => {
-            reconnectTimer = null;
-            connect();
-          }, 3000);
-        }
-      };
+        instance.onerror = () => {
+          sseConnectedRef.current = false;
+          instance.close();
+          if (es === instance) es = null;
+          if (!closed && !reconnectTimer) {
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null;
+              void connect();
+            }, 3000);
+          }
+        };
 
-      instance.onmessage = (ev) => {
+        instance.onmessage = (ev) => {
         lastEventAt = Date.now();
         try {
           const evt = JSON.parse(ev.data);
@@ -597,15 +616,26 @@ export const CustomMessagesPage: React.FC = () => {
         // ignore malformed SSE frame
       }
       };
+      } catch {
+        sseConnectedRef.current = false;
+        if (!closed && !reconnectTimer) {
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            void connect();
+          }, 3000);
+        }
+      } finally {
+        connecting = false;
+      }
     };
 
-    connect();
+    void connect();
 
     // 35s SSE watchdog (only when tab is visible)
     const watchdog = setInterval(() => {
       if (!closed && !document.hidden && Date.now() - lastEventAt > 35_000) {
         sseConnectedRef.current = false;
-        connect();
+        void connect();
       }
     }, 10_000);
 
@@ -617,7 +647,7 @@ export const CustomMessagesPage: React.FC = () => {
           void refetchMessages();
         }
         if (!sseConnectedRef.current) {
-          connect();
+          void connect();
         }
       }
     };

@@ -221,6 +221,7 @@ model Client {
   lastMessageDirection String?       @map("last_message_direction") @db.VarChar(16)
   lastMessageStatus    String?       @map("last_message_status") @db.VarChar(24)
   unreadCount          Int           @default(0) @map("unread_count")
+  version              Int           @default(1)
 
   consentRecords     WhatsappConsent[]
   messageLogs        MessageLog[]
@@ -365,6 +366,7 @@ model Campaign {
   cancelledByUserId      String?        @map("cancelled_by_user_id") @db.Uuid
   createdAt              DateTime       @default(now()) @map("created_at") @db.Timestamptz
   updatedAt              DateTime       @updatedAt @map("updated_at") @db.Timestamptz
+  version                Int            @default(1)
 
   template         MessageTemplate          @relation(fields: [templateId], references: [id])
   createdBy        User                     @relation("CampaignCreator", fields: [createdByUserId], references: [id])
@@ -574,6 +576,7 @@ model ApplicationSetting {
   value           Json
   updatedByUserId String?  @map("updated_by_user_id") @db.Uuid
   updatedAt       DateTime @default(now()) @map("updated_at") @db.Timestamptz
+  version         Int      @default(1)
 
   @@map("application_settings")
 }

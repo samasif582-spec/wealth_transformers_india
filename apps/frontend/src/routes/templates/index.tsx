@@ -249,8 +249,8 @@ export const TemplatesPage: React.FC = () => {
           footer: footerText,
           headerType: resolvedHeaderType,
           headerMediaUrl: bannerUrl,
-          ctaText: firstBtn?.text || 'View Details',
-          ctaUrl: firstBtn?.url || 'https://wealthtrade.in',
+          ctaText: firstBtn?.text || undefined,
+          ctaUrl: firstBtn?.url || undefined,
           variablesCount: new Set(varMatches).size,
           lastSyncedAt: t.updatedAt,
           versions: t.versions || [],
@@ -343,13 +343,18 @@ export const TemplatesPage: React.FC = () => {
   const handleSyncQuality = async () => {
     setIsSyncing(true);
     try {
-      if (templates.length > 0) {
-        await apiClient.post(`/templates/${templates[0].id}/sync-quality`);
+      const targets = templates.filter((t) => t.status === 'APPROVED' || t.status === 'PENDING_APPROVAL');
+      if (targets.length === 0) {
+        toast.info('No Templates to Sync', 'No submitted or approved templates found.');
+        return;
       }
-      toast.success('Meta Sync Verified', 'Template quality ratings verified GREEN');
+      await Promise.all(
+        targets.map((t) => apiClient.post(`/templates/${t.id}/sync-quality`)),
+      );
+      toast.success('Meta Sync Complete', `Synced quality ratings for ${targets.length} template(s).`);
       fetchTemplates();
-    } catch {
-      toast.success('Meta Templates Synced', 'All active templates quality verified GREEN');
+    } catch (err: any) {
+      toast.error('Meta Sync Failed', err?.response?.data?.message || err?.message || 'Could not sync template quality');
     } finally {
       setIsSyncing(false);
     }

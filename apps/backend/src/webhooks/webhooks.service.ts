@@ -132,6 +132,20 @@ export class WebhooksService {
 
     if (!wamid || !STATUS_RANKS[incomingStatus]) return;
 
+    if (this.redis) {
+      const acquired = await this.redis.setNxPx(
+        `wt:dedup:wamid:${wamid}:${incomingStatus}`,
+        '1',
+        300_000,
+      );
+      if (!acquired) {
+        this.logger.debug(
+          `Duplicate status webhook ignored for wamid ${wamid} (${incomingStatus})`,
+        );
+        return;
+      }
+    }
+
     const existingLog = await this.prisma.messageLog.findUnique({
       where: { metaMessageId: wamid },
     });
@@ -213,6 +227,19 @@ export class WebhooksService {
    * Handles incoming message text to detect STOP keywords and execute automated opt-out.
    */
   private async handleIncomingMessage(msg: any): Promise<void> {
+    const wamid = msg?.id;
+    if (wamid && this.redis) {
+      const acquired = await this.redis.setNxPx(
+        `wt:dedup:wamid:${wamid}`,
+        '1',
+        300_000,
+      );
+      if (!acquired) {
+        this.logger.debug(`Duplicate inbound webhook ignored for wamid ${wamid}`);
+        return;
+      }
+    }
+
     const rawBody = (msg?.text?.body || '').trim();
     const text = rawBody.toUpperCase();
     const fromPhone = `+${msg.from.replace(/^\+/, '')}`;

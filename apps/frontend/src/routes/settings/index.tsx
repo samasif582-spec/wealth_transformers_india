@@ -26,12 +26,12 @@ export const SettingsPage: React.FC = () => {
     utilityRate: '0.1258',
     authRate: '0.1258',
     gstRate: '18.0',
-    wabaId: '109842109871234',
-    phoneNumberId: '108472910482910',
-    verifyToken: 'wt_webhook_verify_token_2026',
+    wabaId: '',
+    phoneNumberId: '',
+    verifyToken: '',
     workerConcurrency: '10',
     messagesPerSecond: '80',
-    storageQuotaGb: '10',
+    storageQuotaGb: '1',
     optOutKeywords: 'STOP, UNSUBSCRIBE, OPT OUT, CANCEL, ROKO, BAND KARO, BANDH KARO, THAMBA',
   });
 
@@ -67,6 +67,7 @@ export const SettingsPage: React.FC = () => {
         if (item.key === 'waba_id') newSettings.wabaId = String(item.value);
         if (item.key === 'phone_number_id') newSettings.phoneNumberId = String(item.value);
         if (item.key === 'webhook_verify_token') newSettings.verifyToken = String(item.value);
+        if (item.key === 'storage_quota_gb') newSettings.storageQuotaGb = String(item.value);
       }
       setSettings(newSettings);
     } catch (err: any) {
@@ -109,6 +110,16 @@ export const SettingsPage: React.FC = () => {
               .filter(Boolean),
           },
         }),
+        apiClient.patch('/settings/storage_quota_gb', {
+          value: parseFloat(settings.storageQuotaGb) || 1,
+        }),
+        ...(settings.wabaId ? [apiClient.patch('/settings/waba_id', { value: settings.wabaId })] : []),
+        ...(settings.phoneNumberId
+          ? [apiClient.patch('/settings/phone_number_id', { value: settings.phoneNumberId })]
+          : []),
+        ...(settings.verifyToken
+          ? [apiClient.patch('/settings/webhook_verify_token', { value: settings.verifyToken })]
+          : []),
       ];
 
       await Promise.all(updates);

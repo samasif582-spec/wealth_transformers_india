@@ -30,7 +30,9 @@ export class MetaTemplatesAdapter {
   }
 
   public get dispatchMode(): string {
-    return (this.config.get<string>('DISPATCH_MODE') || process.env['DISPATCH_MODE'] || 'mock').toLowerCase();
+    const nodeEnv = (this.config.get<string>('NODE_ENV') || process.env['NODE_ENV'] || 'development').toLowerCase();
+    const fallbackMode = nodeEnv === 'production' ? 'live' : 'mock';
+    return (this.config.get<string>('DISPATCH_MODE') || process.env['DISPATCH_MODE'] || fallbackMode).toLowerCase();
   }
 
   private get metaToken(): string {
@@ -46,20 +48,17 @@ export class MetaTemplatesAdapter {
   }
 
   public get isMockMode(): boolean {
+    const nodeEnv = (this.config.get<string>('NODE_ENV') || process.env['NODE_ENV'] || 'development').toLowerCase();
+    if (nodeEnv === 'production') {
+      return false;
+    }
     if (this.dispatchMode === 'mock') {
       return true;
     }
     if (this.dispatchMode === 'virtualized') {
       return false;
     }
-    const token = this.metaToken;
-    const nodeEnv = this.config.get<string>('NODE_ENV') || process.env['NODE_ENV'] || 'development';
-    return (
-      !token ||
-      token.startsWith('dev_') ||
-      token === 'mock_token' ||
-      nodeEnv === 'test'
-    );
+    return nodeEnv === 'test';
   }
 
   private enforceZeroLeakageGuard(): void {
@@ -131,16 +130,17 @@ export class MetaTemplatesAdapter {
       this.logger.warn(`Meta API template creation returned non-200: ${errText}`);
       return {
         success: false,
-        metaTemplateId: `fallback_meta_${Date.now()}`,
-        status: TemplateStatus.PENDING_APPROVAL,
-        error: errText,
+        metaTemplateId: '',
+        status: TemplateStatus.DRAFT,
+        error: errText || `HTTP ${response.status}`,
       };
     } catch (err) {
-      this.logger.warn(`Meta API unreachable: ${String(err)}. Falling back to local ID.`);
+      this.logger.error(`Meta API unreachable during template submit: ${String(err)}`);
       return {
-        success: true,
-        metaTemplateId: `dev_meta_${Date.now()}`,
-        status: TemplateStatus.PENDING_APPROVAL,
+        success: false,
+        metaTemplateId: '',
+        status: TemplateStatus.DRAFT,
+        error: err instanceof Error ? err.message : String(err),
       };
     }
   }
@@ -158,44 +158,38 @@ export class MetaTemplatesAdapter {
 
     this.enforceZeroLeakageGuard();
 
-    try {
-      const response = await fetch(
-        `${this.baseGraphUrl}/${this.graphApiVersion}/templates/${metaTemplateId}?fields=status,quality_score,rejected_reason`,
-        { headers: this.buildHeaders() },
-      );
+    const response = await fetch(
+      `${this.baseGraphUrl}/${this.graphApiVersion}/templates/${metaTemplateId}?fields=status,quality_score,rejected_reason`,
+      { headers: this.buildHeaders() },
+    );
 
-      if (response.ok) {
-        const data = (await response.json()) as {
-          status?: string;
-          quality_score?: { score?: string };
-          rejected_reason?: string;
-        };
-
-        let status: TemplateStatus = TemplateStatus.PENDING_APPROVAL;
-        const metaStatus = data.status?.toUpperCase();
-        if (metaStatus === 'APPROVED') status = TemplateStatus.APPROVED;
-        else if (metaStatus === 'REJECTED') status = TemplateStatus.REJECTED;
-        else if (metaStatus === 'PAUSED') status = TemplateStatus.PAUSED;
-
-        let qualityRating: QualityRating = QualityRating.UNKNOWN;
-        const score = data.quality_score?.score?.toUpperCase();
-        if (score === 'GREEN') qualityRating = QualityRating.GREEN;
-        else if (score === 'YELLOW') qualityRating = QualityRating.YELLOW;
-        else if (score === 'RED') qualityRating = QualityRating.RED;
-
-        return {
-          status,
-          qualityRating,
-          rejectionReason: data.rejected_reason,
-        };
-      }
-    } catch (err) {
-      this.logger.warn(`Error querying Meta template status for ${metaTemplateId}: ${String(err)}`);
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(`Meta template status lookup failed (${response.status}): ${errText}`);
     }
 
+    const data = (await response.json()) as {
+      status?: string;
+      quality_score?: { score?: string };
+      rejected_reason?: string;
+    };
+
+    let status: TemplateStatus = TemplateStatus.PENDING_APPROVAL;
+    const metaStatus = data.status?.toUpperCase();
+    if (metaStatus === 'APPROVED') status = TemplateStatus.APPROVED;
+    else if (metaStatus === 'REJECTED') status = TemplateStatus.REJECTED;
+    else if (metaStatus === 'PAUSED') status = TemplateStatus.PAUSED;
+
+    let qualityRating: QualityRating = QualityRating.UNKNOWN;
+    const score = data.quality_score?.score?.toUpperCase();
+    if (score === 'GREEN') qualityRating = QualityRating.GREEN;
+    else if (score === 'YELLOW') qualityRating = QualityRating.YELLOW;
+    else if (score === 'RED') qualityRating = QualityRating.RED;
+
     return {
-      status: TemplateStatus.APPROVED,
-      qualityRating: QualityRating.GREEN,
+      status,
+      qualityRating,
+      rejectionReason: data.rejected_reason,
     };
   }
 
@@ -209,26 +203,24 @@ export class MetaTemplatesAdapter {
 
     this.enforceZeroLeakageGuard();
 
-    try {
-      const response = await fetch(
-        `${this.baseGraphUrl}/${this.graphApiVersion}/templates/${metaTemplateId}?fields=quality_score`,
-        { headers: this.buildHeaders() },
-      );
+    const response = await fetch(
+      `${this.baseGraphUrl}/${this.graphApiVersion}/templates/${metaTemplateId}?fields=quality_score`,
+      { headers: this.buildHeaders() },
+    );
 
-      if (response.ok) {
-        const data = (await response.json()) as {
-          quality_score?: { score?: string };
-        };
-        const score = data.quality_score?.score?.toUpperCase();
-        if (score === 'GREEN') return QualityRating.GREEN;
-        if (score === 'YELLOW') return QualityRating.YELLOW;
-        if (score === 'RED') return QualityRating.RED;
-      }
-    } catch (err) {
-      this.logger.warn(`Failed to sync quality score for ${metaTemplateId}: ${String(err)}`);
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(`Meta quality score sync failed (${response.status}): ${errText}`);
     }
 
-    return QualityRating.GREEN;
+    const data = (await response.json()) as {
+      quality_score?: { score?: string };
+    };
+    const score = data.quality_score?.score?.toUpperCase();
+    if (score === 'GREEN') return QualityRating.GREEN;
+    if (score === 'YELLOW') return QualityRating.YELLOW;
+    if (score === 'RED') return QualityRating.RED;
+    return QualityRating.UNKNOWN;
   }
 
   /**
@@ -245,52 +237,7 @@ export class MetaTemplatesAdapter {
     }>
   > {
     if (this.isMockMode) {
-      return [
-        {
-          id: 'waba_mock_tmpl_01',
-          name: 'client_birthday_greeting_v1',
-          status: 'APPROVED',
-          category: 'UTILITY',
-          language: 'en',
-          components: [
-            {
-              type: 'BODY',
-              text: 'Happy Birthday {{1}}! Wealth Transformers India Pvt Ltd wishes you abundance, financial growth, and joy.',
-            },
-          ],
-        },
-        {
-          id: 'waba_mock_tmpl_02',
-          name: 'client_anniversary_wishes_v1',
-          status: 'APPROVED',
-          category: 'UTILITY',
-          language: 'en',
-          components: [
-            {
-              type: 'BODY',
-              text: 'Warm Anniversary Greetings {{1}}! Proud to accompany your wealth creation journey. Wealth Transformers India Pvt Ltd.',
-            },
-          ],
-        },
-        {
-          id: 'waba_mock_tmpl_03',
-          name: 'market_morning_brief_v1',
-          status: 'APPROVED',
-          category: 'MARKETING',
-          language: 'en',
-          components: [
-            { type: 'HEADER', format: 'IMAGE' },
-            {
-              type: 'BODY',
-              text: 'Good morning {{1}}! Here is your daily market momentum pulse for {{2}} from Wealth Transformers India Pvt Ltd.',
-            },
-            {
-              type: 'FOOTER',
-              text: 'Wealth Transformers India Pvt Ltd | SEBI Reg: INZ000123456',
-            },
-          ],
-        },
-      ];
+      return [];
     }
 
     this.enforceZeroLeakageGuard();

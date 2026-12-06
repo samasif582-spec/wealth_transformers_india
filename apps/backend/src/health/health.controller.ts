@@ -10,6 +10,8 @@ interface HealthResponse {
   status: 'healthy' | 'degraded';
   database: { status: 'ok' | 'error'; latency_ms: number };
   redis: { status: 'ok' | 'error' };
+  dispatchMode: string;
+  n8nConfigured: boolean;
   cacheMetrics?: CacheMetricsSnapshot;
   timestamp: string;
 }
@@ -28,6 +30,7 @@ export class HealthController {
   async check(): Promise<HealthResponse> {
     const start = Date.now();
     let dbStatus: 'ok' | 'error' = 'ok';
+    let redisStatus: 'ok' | 'error' = 'error';
 
     try {
       await this.prisma.$queryRaw`SELECT 1`;
@@ -37,12 +40,29 @@ export class HealthController {
 
     const latency = Date.now() - start;
 
+    if (this.redis) {
+      try {
+        const ok = await Promise.race([
+          this.redis.ping(),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1500)),
+        ]);
+        redisStatus = ok ? 'ok' : 'error';
+      } catch {
+        redisStatus = 'error';
+      }
+    }
+
+    const dispatchMode = (process.env.DISPATCH_MODE || (process.env.NODE_ENV === 'production' ? 'live' : 'mock')).toLowerCase();
+    const n8nConfigured = Boolean(process.env.N8N_WEBHOOK_URL || process.env.N8N_BASE_URL || process.env.RENDER_N8N_SERVICE_ID);
+
     return {
       service: 'wt-whatsapp-api',
       version: '1.0.0',
-      status: dbStatus === 'ok' ? 'healthy' : 'degraded',
+      status: dbStatus === 'ok' && redisStatus === 'ok' ? 'healthy' : 'degraded',
       database: { status: dbStatus, latency_ms: latency },
-      redis: { status: 'ok' },
+      redis: { status: redisStatus },
+      dispatchMode,
+      n8nConfigured,
       ...(this.redis ? { cacheMetrics: this.redis.getCacheMetrics() } : {}),
       timestamp: new Date().toISOString(),
     };

@@ -14,10 +14,15 @@ import {
   HttpStatus,
   ParseUUIDPipe,
   BadRequestException,
+  UnauthorizedException,
+  ForbiddenException,
+  Optional,
   Res,
   Req,
   Sse,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import * as crypto from 'crypto';
 import { Response, Request } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -33,6 +38,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { ClientsService } from './clients.service';
 import { ChatStorageService } from './chat-storage.service';
 import { ChatEventsService } from './chat-events.service';
+import { RedisService } from '../redis/redis.service';
 import { CreateClientDto } from './dto/create-client.dto';
 import { UpdateClientDto } from './dto/update-client.dto';
 import { QueryClientsDto } from './dto/query-clients.dto';
@@ -47,15 +53,111 @@ export class ClientsController {
     private readonly clientsService: ClientsService,
     private readonly chatStorage: ChatStorageService,
     private readonly chatEvents: ChatEventsService,
+    private readonly redis: RedisService,
+    @Optional() private readonly config?: ConfigService,
   ) {}
 
-  @Sse('events')
+  @Post('events/ticket')
   @Roles(UserRole.Super_Admin, UserRole.Admin)
-  streamChatEvents(@Res({ passthrough: true }) res: Response) {
+  @HttpCode(HttpStatus.OK)
+  async issueSseTicket(@CurrentUser() actor: JwtPayload) {
+    if (!actor?.sub) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    const ticket = crypto.randomBytes(32).toString('hex');
+    const ticketHash = crypto.createHash('sha256').update(ticket).digest('hex');
+    const expiresIn = 60;
+    await this.redis.set(
+      `wt:sse:ticket:${ticketHash}`,
+      JSON.stringify({ userId: actor.sub, role: actor.role }),
+      'EX',
+      expiresIn,
+    );
+    return { ticket, expiresIn };
+  }
+
+  @Sse('events')
+  @Public()
+  async streamChatEvents(
+    @Query('ticket') ticket: string | undefined,
+    @Query('token') token: string | undefined,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    let authorizedRole: string | undefined;
+
+    if (ticket) {
+      const ticketHash = crypto.createHash('sha256').update(ticket).digest('hex');
+      const raw = await this.redis.getDel(`wt:sse:ticket:${ticketHash}`);
+      if (!raw) {
+        throw new UnauthorizedException('Invalid or expired SSE ticket');
+      }
+      try {
+        const parsed = JSON.parse(raw) as { userId?: string; role?: string };
+        authorizedRole = parsed.role;
+      } catch {
+        throw new UnauthorizedException('Invalid SSE ticket payload');
+      }
+    } else {
+      const isProd =
+        (this.config?.get<string>('NODE_ENV') ?? process.env.NODE_ENV) === 'production';
+      if (isProd) {
+        throw new UnauthorizedException('SSE ticket is required');
+      }
+      const authHeader = req?.headers?.authorization;
+      const legacyToken =
+        token?.trim() ||
+        (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+          ? authHeader.slice(7).trim()
+          : '');
+      if (!legacyToken) {
+        throw new UnauthorizedException('SSE ticket or token is required');
+      }
+      const payload = this.verifyLegacyRs256Token(legacyToken);
+      authorizedRole = payload.role;
+    }
+
+    if (
+      authorizedRole !== UserRole.Super_Admin &&
+      authorizedRole !== UserRole.Admin
+    ) {
+      throw new ForbiddenException('Insufficient permissions');
+    }
+
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('X-Accel-Buffering', 'no');
     res.setHeader('Connection', 'keep-alive');
     return this.chatEvents.stream();
+  }
+
+  private verifyLegacyRs256Token(token: string): JwtPayload {
+    const parts = token.split('.');
+    if (parts.length !== 3) {
+      throw new UnauthorizedException('Invalid SSE token');
+    }
+    const [headerB64, payloadB64, sigB64] = parts;
+    const pubKeyRaw =
+      this.config?.get<string>('JWT_PUBLIC_KEY', '') ?? process.env.JWT_PUBLIC_KEY ?? '';
+    if (!pubKeyRaw) {
+      throw new UnauthorizedException('SSE token verification unavailable');
+    }
+    const publicKeyPem = Buffer.from(pubKeyRaw, 'base64').toString('utf-8');
+    const valid = crypto.verify(
+      'RSA-SHA256',
+      Buffer.from(`${headerB64}.${payloadB64}`),
+      publicKeyPem,
+      Buffer.from(sigB64, 'base64url'),
+    );
+    if (!valid) {
+      throw new UnauthorizedException('Invalid SSE token signature');
+    }
+    const payload = JSON.parse(
+      Buffer.from(payloadB64, 'base64url').toString('utf-8'),
+    ) as JwtPayload;
+    if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
+      throw new UnauthorizedException('Expired SSE token');
+    }
+    return payload;
   }
 
   @Get()

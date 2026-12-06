@@ -142,32 +142,37 @@ export class ChatStorageService implements OnModuleInit {
         if (rows.length > 0) {
           return rows.map((r) => this.mapDbRow(r));
         }
-        // Backfill legacy disk messages once if DB is empty for this client
+        // Backfill legacy disk messages once in a batch if DB is empty for this client
         const diskMsgs = await this.readDiskMessages(clientId);
         if (diskMsgs.length > 0) {
-          for (const m of diskMsgs) {
-            const validId = UUID_REGEX.test(m.id) ? m.id : undefined;
+          const CHUNK_SIZE = 500;
+          for (let i = 0; i < diskMsgs.length; i += CHUNK_SIZE) {
+            const chunk = diskMsgs.slice(i, i + CHUNK_SIZE);
             await this.prisma.chatMessage
-              .create({
-                data: {
-                  ...(validId ? { id: validId } : {}),
-                  clientId,
-                  type: m.type || 'custom',
-                  direction: m.direction,
-                  body: m.body || '',
-                  mediaUrl: m.mediaUrl || null,
-                  mediaType: m.mediaType || null,
-                  filename: m.filename || null,
-                  status: m.status || 'SENT',
-                  wamid: m.wamid || null,
-                  errorMessage: m.errorMessage || null,
-                  campaignType: m.campaignType || null,
-                  campaignName: m.campaignName || null,
-                  footerText: m.footerText || null,
-                  buttons: m.buttons ? (m.buttons as any) : undefined,
-                  readAt: m.readAt ? new Date(m.readAt) : null,
-                  createdAt: m.timestamp ? new Date(m.timestamp) : new Date(),
-                },
+              .createMany({
+                data: chunk.map((m) => {
+                  const validId = UUID_REGEX.test(m.id) ? m.id : undefined;
+                  return {
+                    ...(validId ? { id: validId } : {}),
+                    clientId,
+                    type: m.type || 'custom',
+                    direction: m.direction,
+                    body: m.body || '',
+                    mediaUrl: m.mediaUrl || null,
+                    mediaType: m.mediaType || null,
+                    filename: m.filename || null,
+                    status: m.status || 'SENT',
+                    wamid: m.wamid || null,
+                    errorMessage: m.errorMessage || null,
+                    campaignType: m.campaignType || null,
+                    campaignName: m.campaignName || null,
+                    footerText: m.footerText || null,
+                    buttons: m.buttons ? (m.buttons as any) : undefined,
+                    readAt: m.readAt ? new Date(m.readAt) : null,
+                    createdAt: m.timestamp ? new Date(m.timestamp) : new Date(),
+                  };
+                }),
+                skipDuplicates: true,
               })
               .catch(() => {});
           }

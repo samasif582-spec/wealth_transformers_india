@@ -24,49 +24,6 @@ export interface ChatTurnContext {
   }>;
 }
 
-const SENSITIVE_ESCALATION_KEYWORDS = [
-  'STOCK TIP',
-  'CALL OPTION',
-  'PUT OPTION',
-  'FNO',
-  'F&O',
-  'SURE SHOT',
-  'GUARANTEED RETURN',
-  'PROFIT SHARING',
-  'LOSS',
-  'COMPLAINT',
-  'DISPUTE',
-  'SEBI COMPLAINT',
-  'SCORES',
-  'REFUND',
-  'LEGAL',
-  'FRAUD',
-  'CHEATING',
-  'HUMAN',
-  'AGENT',
-  'TALK TO PERSON',
-  'MANAGER',
-  'AUTHORITY',
-  'ESCALATE',
-  'PORTFOLIO REVIEW',
-  'DIRECTOR',
-];
-
-const AUTHORITY_CONTACT_MESSAGE = `Dear Client,
-
-Thank you for reaching out to Wealth Transformers India Pvt Ltd.
-
-To ensure you receive accurate, compliant, and personalized assistance regarding your specific query, our authorized relationship management and compliance team will assist you directly:
-
-🏢 Wealth Transformers India Pvt Ltd
-📞 Support Desk: +91 22 6987 5400
-📱 Authority Hotline (WhatsApp): +91 98200 12345
-📧 Compliance & Client Care: support@wealthtransformers.in
-🌐 Official Client Portal: https://wealthtransformers.in/support
-
-Operating Hours: Monday – Friday, 9:00 AM – 6:00 PM IST.
-A senior officer has been notified of your inquiry.`;
-
 @Injectable()
 export class LlmReplyService {
   private readonly logger = new Logger(LlmReplyService.name);
@@ -260,13 +217,53 @@ export class LlmReplyService {
 
   /**
    * Generates helpful, compliant assistant responses representing Wealth Transformers India Pvt Ltd.
+   * Uses configured FAQ/greeting rules first, then optional OpenAI fallback when OPENAI_API_KEY is set.
    */
   private async generateLlmResponse(
     userQuery: string,
-    _history: Array<{ role: 'user' | 'assistant'; text: string }>,
+    history: Array<{ role: 'user' | 'assistant'; text: string }>,
     activeConfig: AutoReplyConfig = this.getActiveConfig(),
   ): Promise<string> {
-    return this.matchConfiguredReply(userQuery, activeConfig).replyText;
+    const matched = this.matchConfiguredReply(userQuery, activeConfig);
+    if (matched.matchedRule !== 'fallback') {
+      return matched.replyText;
+    }
+
+    const openAiKey = (this.config.get<string>('OPENAI_API_KEY') || process.env['OPENAI_API_KEY'] || '').trim();
+    if (!openAiKey) {
+      return matched.replyText;
+    }
+
+    try {
+      const model = this.config.get<string>('OPENAI_MODEL') || 'gpt-4o-mini';
+      const messages = [
+        {
+          role: 'system',
+          content:
+            'You are a polite, concise WhatsApp client support assistant for Wealth Transformers India Pvt Ltd. Never give stock tips, guaranteed returns, or F&O advice; direct advisory or compliance queries to the support desk.',
+        },
+        ...history.slice(-6).map((h) => ({ role: h.role, content: h.text })),
+        { role: 'user', content: userQuery },
+      ];
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${openAiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ model, messages, max_tokens: 220, temperature: 0.3 }),
+        signal: AbortSignal.timeout(6000),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as any;
+        const aiText = json?.choices?.[0]?.message?.content?.trim();
+        if (aiText) return aiText;
+      }
+    } catch (err: any) {
+      this.logger.warn(`LLM fallback failed, using configured fallbackMessage: ${err?.message || err}`);
+    }
+
+    return matched.replyText;
   }
 
   private matchConfiguredReply(
@@ -378,17 +375,18 @@ export class LlmReplyService {
       });
 
       if (serviceTemplate) {
+        const serviceRate = this.settingsService?.getMetaPricing().serviceInr ?? 0;
         await this.prisma.messageLog.create({
           data: {
             clientId: client.id,
             templateId: serviceTemplate.id,
             templateCategory: TemplateCategory.UTILITY,
             deliveryStatus: 'SENT',
-            metaMessageId: wamid || `txt_${Date.now()}`,
-            idempotencyKey: `auto_reply_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+            metaMessageId: wamid || `txt_${crypto.randomUUID()}`,
+            idempotencyKey: `auto_reply_${crypto.randomUUID()}`,
             variableValues: { body: text, serviceType: 'CUSTOMER_CARE' },
-            pricingRateInr: 0.35,
-            costInr: 0.35,
+            pricingRateInr: serviceRate,
+            costInr: serviceRate,
           },
         });
       }

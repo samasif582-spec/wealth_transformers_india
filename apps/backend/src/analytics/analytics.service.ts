@@ -1,6 +1,9 @@
-import { Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
+import { QUEUE_NAMES, getRedisConnection } from '../queue/queue.constants';
 
 /**
  * Formats a list of message logs into Recharts-compatible daily time-series data.
@@ -129,6 +132,7 @@ export class AnalyticsService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly redis?: RedisService,
+    @Optional() private readonly config?: ConfigService,
   ) {}
 
   /**
@@ -265,7 +269,12 @@ export class AnalyticsService {
   }
 
   async retryFailedLog(id: string) {
-    const log = await this.prisma.messageLog.findUnique({ where: { id } });
+    const log = await this.prisma.messageLog.findUnique({
+      where: { id },
+      include: {
+        client: { select: { id: true, fullName: true, whatsappNumber: true } },
+      },
+    });
     if (!log) throw new NotFoundException(`Message log ${id} not found`);
 
     const updated = await this.prisma.messageLog.update({
@@ -277,20 +286,107 @@ export class AnalyticsService {
         retryCount: { increment: 1 },
       },
     });
+
+    await this.enqueueRetryJobs([
+      {
+        logId: updated.id,
+        retryCount: updated.retryCount,
+        campaignId: updated.campaignId,
+        clientId: updated.clientId,
+        phone: log.client?.whatsappNumber || '',
+        clientName: log.client?.fullName || '',
+        templateId: updated.templateId,
+        idempotencyKey: updated.idempotencyKey,
+      },
+    ]);
+
     await this.redis?.invalidateCachePrefix('wt:cache:analytics:');
     return updated;
   }
 
   async retryAllFailedLogs() {
-    const res = await this.prisma.messageLog.updateMany({
+    const failedLogs = await this.prisma.messageLog.findMany({
       where: { deliveryStatus: { in: ['FAILED', 'UNDELIVERABLE'] } },
+      include: {
+        client: { select: { id: true, fullName: true, whatsappNumber: true } },
+      },
+    });
+
+    if (failedLogs.length === 0) {
+      return { count: 0 };
+    }
+
+    const res = await this.prisma.messageLog.updateMany({
+      where: { id: { in: failedLogs.map((l) => l.id) } },
       data: {
         deliveryStatus: 'QUEUED',
         errorMessage: null,
         errorCode: null,
+        retryCount: { increment: 1 },
       },
     });
+
+    await this.enqueueRetryJobs(
+      failedLogs.map((log) => ({
+        logId: log.id,
+        retryCount: log.retryCount + 1,
+        campaignId: log.campaignId,
+        clientId: log.clientId,
+        phone: log.client?.whatsappNumber || '',
+        clientName: log.client?.fullName || '',
+        templateId: log.templateId,
+        idempotencyKey: log.idempotencyKey,
+      })),
+    );
+
     await this.redis?.invalidateCachePrefix('wt:cache:analytics:');
     return res;
+  }
+
+  private async enqueueRetryJobs(
+    jobs: Array<{
+      logId: string;
+      retryCount: number;
+      campaignId: string | null;
+      clientId: string;
+      phone: string;
+      clientName: string;
+      templateId: string;
+      idempotencyKey: string;
+    }>,
+  ): Promise<void> {
+    if (jobs.length === 0) return;
+    if (!this.config) return;
+    if (!process.env.REDIS_URL && !process.env.REDIS_PASSWORD) return;
+
+    const queue = new Queue(QUEUE_NAMES.CAMPAIGN_MESSAGES, {
+      connection: getRedisConnection(this.config),
+    });
+    try {
+      const CHUNK = 500;
+      for (let i = 0; i < jobs.length; i += CHUNK) {
+        const chunk = jobs.slice(i, i + CHUNK);
+        await queue.addBulk(
+          chunk.map((j) => ({
+            name: 'send-message',
+            data: {
+              campaignId: j.campaignId,
+              clientId: j.clientId,
+              phone: j.phone,
+              clientName: j.clientName,
+              templateId: j.templateId,
+              idempotencyKey: j.idempotencyKey,
+            },
+            opts: {
+              jobId: `retry:${j.logId}:${j.retryCount}`,
+              attempts: 5,
+              backoff: { type: 'exponential', delay: 30000 },
+            },
+          })),
+        );
+      }
+    } finally {
+      await queue.close().catch(() => {});
+    }
   }
 }

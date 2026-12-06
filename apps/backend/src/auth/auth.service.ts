@@ -355,23 +355,45 @@ export class AuthService {
       throw new UnauthorizedException('Invalid refresh token');
     }
 
-    // Denylist the old refresh token JTI in Redis
     const nowSec = Math.floor(Date.now() / 1000);
     const remainingTtl = payload.exp ? Math.max(1, payload.exp - nowSec) : 604800;
-    await this.redis.denylistToken(payload.jti, remainingTtl);
+
+    // Atomic single-use claim in Redis if JTI is present
+    if (payload.jti) {
+      const claimed = await this.redis.setNxEx(
+        `wt:refresh:used:${payload.jti}`,
+        '1',
+        remainingTtl,
+      );
+      if (!claimed) {
+        this.logger.warn(`Concurrent or replayed refresh token JTI ${payload.jti}`);
+        throw new UnauthorizedException('Refresh token already rotated or revoked');
+      }
+    }
 
     // Issue rotated token pair
     const newTokens = this.issueTokenPair(user.id, user.role);
 
-    // Hash and store new refresh token in DB with SHA-256
+    // Hash and atomically rotate refresh token in DB (CAS on previous refreshTokenHash)
     const newHash = hashRefreshToken(newTokens.refreshToken);
-    await this.prisma.user.update({
-      where: { id: user.id },
+    const rotationResult = await this.prisma.user.updateMany({
+      where: {
+        id: user.id,
+        refreshTokenHash: user.refreshTokenHash,
+      },
       data: {
         refreshTokenHash: newHash,
         lastActivityAt: new Date(),
       },
     });
+
+    if (rotationResult.count === 0) {
+      this.logger.warn(`Concurrent refresh race lost for user ${user.id}`);
+      throw new UnauthorizedException('Refresh token already rotated or revoked');
+    }
+
+    // Denylist the old refresh token JTI in Redis
+    await this.redis.denylistToken(payload.jti, remainingTtl);
 
     // Refresh activity in Redis
     await this.redis.setActivity(user.id, SESSION_INACTIVITY_MAX_SECONDS);

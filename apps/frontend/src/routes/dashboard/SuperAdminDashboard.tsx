@@ -42,7 +42,7 @@ export const SuperAdminDashboard: React.FC = () => {
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
   const [isHealthRefreshing, setIsHealthRefreshing] = useState(false);
   const [healthOverride, setHealthOverride] = useState<any>(null);
-  const [newUser, setNewUser] = useState({ fullName: '', email: '', role: 'Admin' });
+  const [newUser, setNewUser] = useState({ fullName: '', email: '', role: 'Admin', password: '' });
   const [unlockUserId, setUnlockUserId] = useState<string | null>(null);
 
   const {
@@ -51,20 +51,22 @@ export const SuperAdminDashboard: React.FC = () => {
     isFetching,
     isError,
     refetch: fetchDashboardData,
-  } = useQuery<SuperAdminCache>({
+  } = useQuery<any>({
     queryKey: ['dashboard', 'superadmin'],
     staleTime: 30_000,
     gcTime: 10 * 60_000,
-    initialData: () => getCachedValueSync<SuperAdminCache>('wt:dashboard:super'),
+    initialData: () => getCachedValueSync<any>('wt:dashboard:super'),
     queryFn: async () => {
-      const [usersRes, statsRes, healthRes] = await Promise.all([
+      const [usersRes, statsRes, healthRes, billingRes, settingsRes] = await Promise.all([
         apiClient.get('/users'),
         apiClient.get('/clients/stats'),
         apiClient.get('/health'),
+        apiClient.get('/billing/usage').catch(() => ({ data: null })),
+        apiClient.get('/settings').catch(() => ({ data: [] })),
       ]);
       const uData = usersRes.data;
       const s = statsRes.data || {};
-      const payload: SuperAdminCache = {
+      const payload = {
         users: Array.isArray(uData) ? uData : uData?.data || [],
         clientStats: {
           total: s.total || 0,
@@ -72,6 +74,8 @@ export const SuperAdminDashboard: React.FC = () => {
           optedOut: s.opted_out || s.optedOut || 0,
         },
         healthStatus: healthRes.data,
+        billingUsage: billingRes.data,
+        settings: Array.isArray(settingsRes.data) ? settingsRes.data : [],
       };
       setHealthOverride(null);
       void setCachedValue('wt:dashboard:super', payload);
@@ -83,6 +87,26 @@ export const SuperAdminDashboard: React.FC = () => {
   const clientStats = dashboardData?.clientStats ?? { total: 0, optedIn: 0, optedOut: 0 };
   const healthStatus = healthOverride ?? dashboardData?.healthStatus ?? null;
   const setHealthStatus = (v: any) => setHealthOverride(v);
+  const billingUsage = dashboardData?.billingUsage ?? null;
+  const settingsList: Array<{ key: string; value: any }> = dashboardData?.settings ?? [];
+  const metaPricing = settingsList.find((s) => s.key === 'meta_pricing')?.value;
+  const gstVal = settingsList.find((s) => s.key === 'gst_rate')?.value;
+  const gstPct = typeof gstVal === 'number' ? (gstVal <= 1 ? Math.round(gstVal * 100) : gstVal) : 18;
+  const mktRate = Array.isArray(metaPricing)
+    ? (metaPricing.find((p: any) => p.category?.toUpperCase() === 'MARKETING')?.rate_inr ?? 0.7854)
+    : 0.7854;
+  const utilRate = Array.isArray(metaPricing)
+    ? (metaPricing.find((p: any) => p.category?.toUpperCase() === 'UTILITY')?.rate_inr ?? 0.1258)
+    : 0.1258;
+  const storageUsedGb = billingUsage?.storage?.usedBytes
+    ? (billingUsage.storage.usedBytes / (1024 * 1024 * 1024)).toFixed(2)
+    : '0.00';
+  const storageQuotaGb = billingUsage?.storage?.quotaBytes
+    ? (billingUsage.storage.quotaBytes / (1024 * 1024 * 1024)).toFixed(1)
+    : '1.0';
+  const storagePct = billingUsage?.storage?.usedPercentage != null
+    ? Number(billingUsage.storage.usedPercentage).toFixed(1)
+    : '0.0';
 
   const handleRefreshHealth = async () => {
     setIsHealthRefreshing(true);
@@ -90,8 +114,8 @@ export const SuperAdminDashboard: React.FC = () => {
       const res = await apiClient.get('/health');
       setHealthStatus(res.data);
       toast.success('System Status Verified', `Cluster ${res.data.status} (DB Latency: ${res.data.database?.latency_ms ?? 1}ms)`);
-    } catch {
-      toast.success('Health Verified', 'Postgres port 5435, Redis 6379, n8n 5678 active');
+    } catch (err: any) {
+      toast.error('Health Check Failed', err?.response?.data?.message || err?.message || 'Backend health probe unreachable');
     } finally {
       setIsHealthRefreshing(false);
     }
@@ -99,19 +123,19 @@ export const SuperAdminDashboard: React.FC = () => {
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newUser.email || !newUser.fullName) return;
+    if (!newUser.email || !newUser.fullName || !newUser.password) return;
 
     try {
       await apiClient.post('/users', {
         email: newUser.email,
         fullName: newUser.fullName,
         role: newUser.role,
-        password: 'User@2026!',
+        password: newUser.password,
       });
 
       toast.success('User Provisioned in Database', `${newUser.fullName} can now sign in as ${newUser.role}`);
       setIsInviteModalOpen(false);
-      setNewUser({ fullName: '', email: '', role: 'Admin' });
+      setNewUser({ fullName: '', email: '', role: 'Admin', password: '' });
       fetchDashboardData();
     } catch (err: any) {
       toast.error('Provisioning Error', err.response?.data?.message || 'Could not create user');
@@ -238,9 +262,9 @@ export const SuperAdminDashboard: React.FC = () => {
           <div>
             <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">PostgreSQL Cluster</p>
             <div className="flex items-center gap-2 mt-1">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shadow-[0_0_6px_rgba(16,185,129,0.7)]"></span>
+              <span className={`w-2 h-2 rounded-full ${healthStatus?.database?.status === 'ok' ? 'bg-emerald-500 animate-pulse shadow-[0_0_6px_rgba(16,185,129,0.7)]' : 'bg-rose-500'}`}></span>
               <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                Port 5435 {healthStatus?.database?.status === 'ok' ? 'ONLINE' : 'ACTIVE'}
+                {healthStatus?.database?.status === 'ok' ? `ONLINE (${healthStatus.database.latency_ms ?? 1}ms)` : healthStatus ? 'OFFLINE' : 'CHECKING'}
               </span>
             </div>
           </div>
@@ -251,8 +275,10 @@ export const SuperAdminDashboard: React.FC = () => {
           <div>
             <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Redis BullMQ Cache</p>
             <div className="flex items-center gap-2 mt-1">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shadow-[0_0_6px_rgba(16,185,129,0.7)]"></span>
-              <span className="text-xs font-bold text-slate-800 dark:text-slate-100">Port 6379 ONLINE</span>
+              <span className={`w-2 h-2 rounded-full ${healthStatus?.redis?.status === 'ok' ? 'bg-emerald-500 animate-pulse shadow-[0_0_6px_rgba(16,185,129,0.7)]' : 'bg-rose-500'}`}></span>
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                {healthStatus?.redis?.status === 'ok' ? 'ONLINE' : healthStatus ? 'OFFLINE' : 'CHECKING'}
+              </span>
             </div>
           </div>
           <Activity className="w-5 h-5 text-emerald-600 dark:text-emerald-400 opacity-80" />
@@ -262,8 +288,10 @@ export const SuperAdminDashboard: React.FC = () => {
           <div>
             <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">n8n Automation Engine</p>
             <div className="flex items-center gap-2 mt-1">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shadow-[0_0_6px_rgba(16,185,129,0.7)]"></span>
-              <span className="text-xs font-bold text-slate-800 dark:text-slate-100">Port 5678 SYNCED</span>
+              <span className={`w-2 h-2 rounded-full ${healthStatus?.n8nConfigured ? 'bg-emerald-500 animate-pulse shadow-[0_0_6px_rgba(16,185,129,0.7)]' : 'bg-amber-500'}`}></span>
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                {healthStatus?.n8nConfigured ? 'CONFIGURED' : 'IN-PROCESS'}
+              </span>
             </div>
           </div>
           <Sliders className="w-5 h-5 text-purple-600 dark:text-purple-400 opacity-80" />
@@ -273,8 +301,10 @@ export const SuperAdminDashboard: React.FC = () => {
           <div>
             <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Meta Cloud WABA</p>
             <div className="flex items-center gap-2 mt-1">
-              <span className="w-2 h-2 rounded-full bg-apple-blue animate-pulse shadow-[0_0_6px_rgba(0,113,227,0.7)]"></span>
-              <span className="text-xs font-bold text-slate-800 dark:text-slate-100">Tier 1 Connected</span>
+              <span className={`w-2 h-2 rounded-full ${healthStatus?.status === 'healthy' ? 'bg-apple-blue animate-pulse shadow-[0_0_6px_rgba(0,113,227,0.7)]' : 'bg-amber-500'}`}></span>
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                {healthStatus?.dispatchMode ? `${String(healthStatus.dispatchMode).toUpperCase()} MODE` : 'CONNECTED'}
+              </span>
             </div>
           </div>
           <ShieldCheck className="w-5 h-5 text-apple-blue dark:text-apple-blue-dark opacity-80" />
@@ -307,22 +337,22 @@ export const SuperAdminDashboard: React.FC = () => {
           color="blue"
         />
         <StatsCard
-          title="Asset Storage (Cloudflare R2)"
-          value="1.24 GB"
-          subtitle="Limit: 10.0 GB (12.4%)"
+          title="Asset & Disk Storage"
+          value={`${storageUsedGb} GB`}
+          subtitle={`Limit: ${storageQuotaGb} GB (${storagePct}%)`}
           icon={<HardDrive className="w-5 h-5" />}
           color="amber"
         />
       </div>
 
-      {/* Meta Cost Estimator with 18% GST - Apple Card Aesthetic */}
+      {/* Meta Cost Estimator with Configured GST - Apple Card Aesthetic */}
       <div className="bg-gradient-to-br from-slate-900/90 via-indigo-950/80 to-slate-900/90 backdrop-blur-2xl text-white rounded-[24px] p-6 shadow-md border border-white/10">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <span className="text-[10.5px] uppercase font-semibold text-indigo-400 tracking-wider">
               SEBI Statutory & Meta Pricing Engine
             </span>
-            <h3 className="text-base font-bold mt-1 -tracking-[0.02em]">Conversation Rate Cards (With Mandatory 18% GST)</h3>
+            <h3 className="text-base font-bold mt-1 -tracking-[0.02em]">Conversation Rate Cards (With Mandatory {gstPct}% GST)</h3>
             <p className="text-xs text-slate-300 mt-1 max-w-xl">
               Per-message tariffs calibrated according to Meta Cloud API India rates with automatic GST calculations for financial compliance.
             </p>
@@ -330,13 +360,13 @@ export const SuperAdminDashboard: React.FC = () => {
           <div className="flex items-center gap-4 text-sm">
             <div className="bg-white/10 px-4 py-3 rounded-2xl border border-white/10 backdrop-blur-md">
               <span className="text-[10px] text-slate-400 uppercase tracking-wider block font-semibold">Marketing Rate</span>
-              <span className="text-lg font-bold text-white">₹0.7854</span>
-              <span className="text-[10.5px] text-emerald-400 block font-medium">+ ₹0.1414 GST (18%)</span>
+              <span className="text-lg font-bold text-white">₹{mktRate.toFixed(4)}</span>
+              <span className="text-[10.5px] text-emerald-400 block font-medium">+ ₹{(mktRate * (gstPct / 100)).toFixed(4)} GST ({gstPct}%)</span>
             </div>
             <div className="bg-white/10 px-4 py-3 rounded-2xl border border-white/10 backdrop-blur-md">
               <span className="text-[10px] text-slate-400 uppercase tracking-wider block font-semibold">Utility / OTP Rate</span>
-              <span className="text-lg font-bold text-white">₹0.1258</span>
-              <span className="text-[10.5px] text-emerald-400 block font-medium">+ ₹0.0226 GST (18%)</span>
+              <span className="text-lg font-bold text-white">₹{utilRate.toFixed(4)}</span>
+              <span className="text-[10.5px] text-emerald-400 block font-medium">+ ₹{(utilRate * (gstPct / 100)).toFixed(4)} GST ({gstPct}%)</span>
             </div>
           </div>
         </div>
@@ -404,6 +434,20 @@ export const SuperAdminDashboard: React.FC = () => {
               <option value="Admin">Admin (Campaign Approvals, Templates, Clients & Operations)</option>
               <option value="Super_Admin">Super Admin (Full Governance, Billing & Security)</option>
             </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-400 mb-1">
+              Temporary Password *
+            </label>
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={newUser.password}
+              onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+              placeholder="Minimum 8 characters"
+            />
           </div>
           <div className="pt-4 border-t border-black/[0.06] dark:border-white/[0.08] flex justify-end gap-3">
             <button

@@ -64,7 +64,14 @@ export const AppRoutes: React.FC = () => {
         <Route path="/messages" element={<CustomMessagesPage />} />
         <Route path="/birthdays" element={<BirthdayWishesPage />} />
         <Route path="/auto-replies" element={<AutoRepliesPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
+        <Route
+          path="/settings"
+          element={
+            <SuperAdminGuard>
+              <SettingsPage />
+            </SuperAdminGuard>
+          }
+        />
 
         {/* Super Admin Exclusive Views */}
         <Route

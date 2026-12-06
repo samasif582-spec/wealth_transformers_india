@@ -1,9 +1,17 @@
-import { Injectable, Logger, Inject, Optional } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  Inject,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
 import { RedisService } from '../redis/redis.service';
 import { CampaignsService } from '../campaigns/campaigns.service';
 import { MetaMessagesAdapter } from '../templates/meta-messages.adapter';
+import { SettingsService } from '../settings/settings.service';
 import {
   TemplateCategory,
   TemplateStatus,
@@ -62,6 +70,7 @@ export class AutomationService {
     @Optional() private readonly metaAdapter?: MetaMessagesAdapter,
     @Optional() @Inject('QUEUE_CONFIG') private readonly injectedQueueConfig?: any,
     @Optional() @Inject('CAMPAIGN_QUEUE') private readonly injectedQueue?: Queue,
+    @Optional() private readonly settingsService?: SettingsService,
   ) {
     if (this.injectedQueue) {
       this.campaignQueue = this.injectedQueue;
@@ -76,7 +85,85 @@ export class AutomationService {
   }
 
   async listWorkflows(): Promise<WorkflowSummary[]> {
-    return STATIC_WORKFLOWS;
+    const rules = await this.prisma.automationRule
+      .findMany({
+        include: {
+          executions: {
+            orderBy: { startedAt: 'desc' },
+            take: 1,
+          },
+        },
+        orderBy: { createdAt: 'asc' },
+      })
+      .catch(() => []);
+
+    if (rules.length > 0) {
+      return rules.map((r) => {
+        const lastExec = r.executions?.[0];
+        const statusRaw = (lastExec?.status || 'PENDING').toUpperCase();
+        const lastStatus: WorkflowSummary['lastStatus'] =
+          statusRaw === 'COMPLETED' || statusRaw === 'SUCCESS'
+            ? 'SUCCESS'
+            : statusRaw === 'FAILED'
+              ? 'FAILED'
+              : 'PENDING';
+        return {
+          id: r.id,
+          name: r.name,
+          filename: `${r.ruleType.toLowerCase()}-automation.json`,
+          trigger: ((r.config as Record<string, any> | null)?.cron as string) || r.ruleType,
+          description: `Automated ${r.ruleType.toLowerCase()} dispatch workflow`,
+          status: r.status === 'ACTIVE' ? 'ACTIVE' : 'PAUSED',
+          lastRun: lastExec?.startedAt ? lastExec.startedAt.toISOString() : 'Never',
+          lastStatus,
+        };
+      });
+    }
+
+    const [lastBday, lastFest] = await Promise.all([
+      this.prisma.campaign
+        .findFirst({
+          where: { campaignType: 'BIRTHDAY' },
+          orderBy: { createdAt: 'desc' },
+          select: { status: true, dispatchedAt: true, createdAt: true },
+        })
+        .catch(() => null),
+      this.prisma.campaign
+        .findFirst({
+          where: { campaignType: 'FESTIVAL' },
+          orderBy: { createdAt: 'desc' },
+          select: { status: true, dispatchedAt: true, createdAt: true },
+        })
+        .catch(() => null),
+    ]);
+
+    const mapCampaignStatus = (c: { status: CampaignStatus; dispatchedAt: Date | null; createdAt: Date } | null) => {
+      if (!c) return { lastRun: 'Never', lastStatus: 'PENDING' as const };
+      const dt = (c.dispatchedAt || c.createdAt).toISOString();
+      const lastStatus =
+        c.status === CampaignStatus.COMPLETED
+          ? ('SUCCESS' as const)
+          : c.status === CampaignStatus.REJECTED || c.status === CampaignStatus.CANCELLED
+            ? ('FAILED' as const)
+            : ('PENDING' as const);
+      return { lastRun: dt, lastStatus };
+    };
+
+    const bdayMeta = mapCampaignStatus(lastBday);
+    const festMeta = mapCampaignStatus(lastFest);
+
+    return [
+      {
+        ...STATIC_WORKFLOWS[0],
+        lastRun: bdayMeta.lastRun,
+        lastStatus: bdayMeta.lastStatus,
+      },
+      {
+        ...STATIC_WORKFLOWS[1],
+        lastRun: festMeta.lastRun,
+        lastStatus: festMeta.lastStatus,
+      },
+    ];
   }
 
   async triggerWorkflow(id: string) {
@@ -90,12 +177,7 @@ export class AutomationService {
       case '04-campaign-execution':
         return this.executeCampaignWorkflow();
       default:
-        return {
-          workflowId: id,
-          triggeredAt: new Date().toISOString(),
-          status: 'EXECUTED',
-          message: `Workflow ${id} health check passed; automation node active and responding.`,
-        };
+        throw new NotFoundException(`Workflow "${id}" not found`);
     }
   }
 
@@ -144,95 +226,64 @@ export class AutomationService {
     });
 
     if (!template) {
-      template = await this.prisma.messageTemplate.create({
-        data: {
-          name: 'client_birthday_vip',
-          category: TemplateCategory.UTILITY,
-          language: 'en',
-          status: TemplateStatus.APPROVED,
-          createdByUserId: '00000000-0000-0000-0000-000000000000',
-          versions: {
-            create: {
-              versionNumber: 1,
-              status: TemplateStatus.APPROVED,
-              bodyText:
-                'Dear {{1}}, Wealth Transformers India wishes you a very Happy Birthday! 🎂 May this year bring you compounding prosperity, success, and good health.',
-              headerType: 'IMAGE',
-              headerText: 'Happy Birthday from Wealth Transformers! 🎂',
-              footerText:
-                'Wealth Transformers India Pvt Ltd | SEBI Reg: INZ000123456 | AMFI: ARN-98765',
-              variableSchema: {
-                '1': 'Valued Client',
-                headerMediaUrl:
-                  'https://images.unsplash.com/photo-1513151233558-d860c5398176?auto=format&fit=crop&w=1200&q=80',
-              },
-              buttons: [
-                {
-                  type: 'URL',
-                  text: 'View Birthday Gift',
-                  url: 'https://wealthtrade.in/offers',
-                },
-              ] as any,
-              approvedAt: new Date(),
-            },
-          },
-        },
-      });
+      throw new BadRequestException(
+        'No APPROVED birthday template found in database. Create and approve a birthday template first.',
+      );
     }
 
+    const pricing = this.settingsService?.getMetaPricing() ?? {
+      utilityInr: 0.1258,
+      marketingInr: 0.7854,
+    };
+    const rate =
+      template.category === TemplateCategory.MARKETING ? pricing.marketingInr : pricing.utilityInr;
     const currentYear = getISTYear();
-    let enqueued = 0;
-
-    for (const client of clients) {
-      const runToken = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
-      const idempotencyKey = crypto
+    const runToken = crypto.randomUUID();
+    const prepared = clients.map((client) => ({
+      client,
+      idempotencyKey: crypto
         .createHash('sha256')
         .update(`BIRTHDAY:${client.id}:${currentYear}:${runToken}`)
-        .digest('hex');
+        .digest('hex'),
+    }));
 
-      try {
-        await this.prisma.messageLog.create({
-          data: {
-            clientId: client.id,
-            templateId: template.id,
-            templateCategory: template.category,
-            idempotencyKey,
-            deliveryStatus: DeliveryStatus.QUEUED,
-            variableValues: { '1': client.full_name },
-            pricingRateInr: 0.1258,
-          },
-        });
+    let enqueued = 0;
+    if (prepared.length > 0) {
+      const created = await this.prisma.messageLog.createMany({
+        data: prepared.map(({ client, idempotencyKey }) => ({
+          clientId: client.id,
+          templateId: template.id,
+          templateCategory: template.category,
+          idempotencyKey,
+          deliveryStatus: DeliveryStatus.QUEUED,
+          variableValues: { '1': client.full_name },
+          pricingRateInr: rate,
+        })),
+        skipDuplicates: true,
+      });
+      enqueued = created.count;
 
-        if (this.campaignQueue) {
-          await this.campaignQueue.add(
-            'send-message',
-            {
-              clientId: client.id,
-              phone: client.whatsapp_number,
-              clientName: client.full_name,
-              templateId: template.id,
-              idempotencyKey,
-            },
-            { jobId: idempotencyKey, attempts: 5 },
-          );
-        } else if (this.metaAdapter) {
-          // Direct SIT dispatch fallback if BullMQ queue is uninitialized
-          await this.metaAdapter.sendMessage({
-            to: client.whatsapp_number,
-            templateName: template.name,
-            languageCode: template.language || 'en',
-            components: [
-              {
-                type: 'body',
-                parameters: [{ type: 'text', text: client.full_name }],
+      if (this.campaignQueue) {
+        const CHUNK_SIZE = 500;
+        for (let i = 0; i < prepared.length; i += CHUNK_SIZE) {
+          const chunk = prepared.slice(i, i + CHUNK_SIZE);
+          await this.campaignQueue.addBulk(
+            chunk.map(({ client, idempotencyKey }) => ({
+              name: 'send-message',
+              data: {
+                clientId: client.id,
+                phone: client.whatsapp_number,
+                clientName: client.full_name,
+                templateId: template.id,
+                idempotencyKey,
               },
-            ],
-          });
-        }
-        enqueued++;
-      } catch (err: any) {
-        if (err.code !== 'P2002') {
-          this.logger.warn(`Could not dispatch birthday wish to ${client.id}: ${err.message}`);
+              opts: {
+                jobId: idempotencyKey,
+                attempts: 5,
+                backoff: { type: 'exponential', delay: 30000 },
+              },
+            })),
+          );
         }
       }
     }
@@ -249,16 +300,14 @@ export class AutomationService {
 
   private async executeFestivalWorkflow() {
     const todayMMDD = getISTDateMMDD();
+    const configuredCalendar =
+      this.settingsService?.get<Record<string, string>>('festival_calendar') || {};
     const FESTIVAL_CALENDAR: Record<string, string> = {
-      '01-01': 'New Year Wishes 2026',
+      '01-01': 'New Year Wishes',
       '01-26': 'Republic Day Greeting',
-      '03-25': 'Holi Festival of Colors',
       '08-15': 'Independence Day Special',
-      '10-20': 'Diwali Festival of Lights',
-      '11-12': 'Diwali Mahurat Trading Greeting',
-      '11-20': 'Special Festive Celebration Greeting',
-      '11-21': 'Kartik Purnima & Festive Wealth Greeting',
       '12-25': 'Christmas & Season Greetings',
+      ...configuredCalendar,
     };
     const festivalTitle = FESTIVAL_CALENDAR[todayMMDD] || 'Festive Season Special Greeting';
 
@@ -287,52 +336,19 @@ export class AutomationService {
     });
 
     if (!template) {
-      const systemUser = await this.prisma.user.findFirst({
-        where: { deletedAt: null },
-        orderBy: { createdAt: 'asc' },
-        select: { id: true },
-      });
-      if (!systemUser) {
-        throw new Error('No active user found to create fallback festival template');
-      }
-      template = await this.prisma.messageTemplate.create({
-        data: {
-          name: 'festival',
-          category: TemplateCategory.MARKETING,
-          language: 'en',
-          status: TemplateStatus.APPROVED,
-          createdByUserId: systemUser.id,
-          versions: {
-            create: {
-              versionNumber: 1,
-              status: TemplateStatus.APPROVED,
-              bodyText:
-                'Dear {{1}}, on this auspicious festive season, Wealth Transformers brings you 0% brokerage on delivery trades and 50% discount on PMS wealth advisory! Reply START to activate your festive benefits.',
-              headerType: 'IMAGE',
-              headerText: 'Exclusive Festive Advisory Offer! 🚀',
-              footerText:
-                'Wealth Transformers India Pvt Ltd | SEBI Reg: INZ000123456 | AMFI: ARN-98765',
-              variableSchema: {
-                '1': 'Valued Client',
-                headerMediaUrl:
-                  'https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=1200&q=80',
-              },
-              buttons: [
-                {
-                  type: 'URL',
-                  text: 'Claim Offer',
-                  url: 'https://wealthtrade.in/offers',
-                },
-              ] as any,
-              approvedAt: new Date(),
-            },
-          },
-        },
-      });
+      throw new BadRequestException(
+        'No APPROVED festival/marketing template found in database. Create and approve a festival template first.',
+      );
     }
 
+    const pricing = this.settingsService?.getMetaPricing() ?? {
+      utilityInr: 0.1258,
+      marketingInr: 0.7854,
+    };
+    const rate =
+      template.category === TemplateCategory.MARKETING ? pricing.marketingInr : pricing.utilityInr;
     const currentYear = getISTYear();
-    const runToken = Date.now().toString(36);
+    const runToken = crypto.randomUUID();
     const prepared = clients.map((client) => ({
       client,
       idempotencyKey: crypto
@@ -351,7 +367,7 @@ export class AutomationService {
           idempotencyKey,
           deliveryStatus: DeliveryStatus.QUEUED,
           variableValues: { '1': client.full_name },
-          pricingRateInr: 0.7854,
+          pricingRateInr: rate,
         })),
         skipDuplicates: true,
       });

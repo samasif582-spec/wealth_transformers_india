@@ -77,7 +77,7 @@ export const AuditPage: React.FC = () => {
       l.resourceId || '',
       l.actor?.email || 'SYSTEM',
       l.actor?.role || 'SYSTEM',
-      l.ipAddress || '127.0.0.1',
+      l.ipAddress || 'System',
       l.createdAt,
     ]);
 
@@ -124,7 +124,7 @@ export const AuditPage: React.FC = () => {
       key: 'ipAddress',
       header: 'Origin IP',
       render: (l) => (
-        <span className="font-mono text-xs text-slate-600 dark:text-slate-300">{l.ipAddress || '127.0.0.1'}</span>
+        <span className="font-mono text-xs text-slate-600 dark:text-slate-300">{l.ipAddress || 'System'}</span>
       ),
     },
     {

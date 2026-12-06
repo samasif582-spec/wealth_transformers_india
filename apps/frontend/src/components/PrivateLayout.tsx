@@ -1,17 +1,32 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Navigate, Outlet } from 'react-router-dom';
 import { useAuthStore } from '../stores/auth.store';
 import { SideNav } from './SideNav';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { ShieldCheck, Wifi } from 'lucide-react';
+import { apiClient } from '../lib/api-client';
 
 export const PrivateLayout: React.FC = () => {
   const { isAuthenticated, isHydrating } = useAuthStore();
+  const [healthLabel, setHealthLabel] = useState<'Checking...' | 'API Connected' | 'Degraded' | 'Offline'>('Checking...');
 
-  // In development, allow bypass if needed for testing
-  const isDev = import.meta.env.DEV;
+  useEffect(() => {
+    let active = true;
+    apiClient
+      .get('/health')
+      .then((res) => {
+        if (!active) return;
+        setHealthLabel(res.data?.status === 'healthy' ? 'API Connected' : 'Degraded');
+      })
+      .catch(() => {
+        if (active) setHealthLabel('Offline');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
-  if (isHydrating && !isDev) {
+  if (isHydrating) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F5F5F7] dark:bg-[#0D0E12]">
         <div className="w-7 h-7 border-2 border-[#0071E3] border-t-transparent rounded-full animate-spin" />
@@ -19,7 +34,7 @@ export const PrivateLayout: React.FC = () => {
     );
   }
 
-  if (!isAuthenticated && !isDev) {
+  if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
   }
 
@@ -45,8 +60,8 @@ export const PrivateLayout: React.FC = () => {
               <span>DPDP Enforced</span>
             </div>
             <div className="flex items-center gap-1.5 font-medium text-[11px]">
-              <Wifi className="w-3.5 h-3.5 text-emerald-500" />
-              <span>WA-Sim Ready</span>
+              <Wifi className={`w-3.5 h-3.5 ${healthLabel === 'API Connected' ? 'text-emerald-500' : healthLabel === 'Degraded' ? 'text-amber-500' : 'text-rose-500'}`} />
+              <span>{healthLabel}</span>
             </div>
           </div>
         </header>

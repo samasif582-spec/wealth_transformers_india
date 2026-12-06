@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import * as nodemailer from 'nodemailer';
 import { PrismaService } from '../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
 import { SettingsService } from '../settings/settings.service';
@@ -95,39 +96,20 @@ export class BillingService {
   ) {}
 
   private getEffectivePricing() {
-    const pricingList =
-      this.settingsService.get<
-        Array<{ category: string; rate_inr: number }>
-      >('meta_pricing') || [];
-    const findRate = (cat: string, fallback: number) => {
-      const found = pricingList.find(
-        (p) => p.category?.toUpperCase() === cat,
-      );
-      return typeof found?.rate_inr === 'number' ? found.rate_inr : fallback;
-    };
-
-    const gstFraction = this.settingsService.get<number>('gst_rate');
-    const gstRatePercent =
-      typeof gstFraction === 'number'
-        ? gstFraction <= 1
-          ? Math.round(gstFraction * 100)
-          : gstFraction
-        : 18;
-
+    const metaPricing = this.settingsService.getMetaPricing();
+    const storageQuotaGb = this.settingsService.get<number>('storage_quota_gb');
     const storageQuotaBytes =
       this.settingsService.get<number>('storage_quota_bytes') ||
-      Number(this.configService.get<string>('STORAGE_QUOTA_BYTES') || 1073741824);
+      (typeof storageQuotaGb === 'number' && storageQuotaGb > 0
+        ? Math.round(storageQuotaGb * 1024 * 1024 * 1024)
+        : Number(this.configService.get<string>('STORAGE_QUOTA_BYTES') || 1073741824));
 
     const basePackagePrice = Number(
       this.configService.get<string>('BASE_PACKAGE_PRICE_INR') || '0',
     );
 
     return {
-      utilityInr: findRate('UTILITY', 0.1258),
-      marketingInr: findRate('MARKETING', 0.7854),
-      authenticationInr: findRate('AUTHENTICATION', 0.1258),
-      serviceInr: 0, // Meta Cloud API: Service (24h window) conversations are FREE
-      gstRatePercent,
+      ...metaPricing,
       storageQuotaBytes,
       basePackagePrice,
     };
@@ -173,7 +155,9 @@ export class BillingService {
     let serviceCount = 0;
     let deliveredMessages = 0;
     let failedMessages = 0;
-    let actualLoggedCostInr = 0;
+    let utilityCostAccum = 0;
+    let marketingCostAccum = 0;
+    let authenticationCostAccum = 0;
 
     for (const log of logs) {
       if (log.deliveryStatus === 'FAILED' || log.deliveryStatus === 'UNDELIVERABLE') {
@@ -189,13 +173,13 @@ export class BillingService {
         serviceCount++;
       } else if (log.templateCategory === 'MARKETING') {
         marketingCount++;
-        actualLoggedCostInr += log.costInr ? Number(log.costInr) : pricing.marketingInr;
+        marketingCostAccum += log.costInr ? Number(log.costInr) : pricing.marketingInr;
       } else if (log.templateCategory === 'AUTHENTICATION') {
         authenticationCount++;
-        actualLoggedCostInr += log.costInr ? Number(log.costInr) : pricing.authenticationInr;
+        authenticationCostAccum += log.costInr ? Number(log.costInr) : pricing.authenticationInr;
       } else {
         utilityCount++;
-        actualLoggedCostInr += log.costInr ? Number(log.costInr) : pricing.utilityInr;
+        utilityCostAccum += log.costInr ? Number(log.costInr) : pricing.utilityInr;
       }
     }
 
@@ -204,11 +188,9 @@ export class BillingService {
     serviceCount += customTotal;
 
     const totalMessagesSent = logs.length + diskStats.customOutboundCount;
-    const utilityCostInr = Number((utilityCount * pricing.utilityInr).toFixed(4));
-    const marketingCostInr = Number((marketingCount * pricing.marketingInr).toFixed(4));
-    const authenticationCostInr = Number(
-      (authenticationCount * pricing.authenticationInr).toFixed(4),
-    );
+    const utilityCostInr = Number(utilityCostAccum.toFixed(4));
+    const marketingCostInr = Number(marketingCostAccum.toFixed(4));
+    const authenticationCostInr = Number(authenticationCostAccum.toFixed(4));
     const serviceCostInr = 0;
 
     const metaUsageCostExclGstInr = Number(
@@ -372,26 +354,35 @@ export class BillingService {
     const recommendedActions: string[] = [];
     if (summary.isOverLimit) {
       recommendedActions.push(
-        'Upgrade to Enterprise Tier 2 (25,000 monthly messages) to reduce per-message cost by 15%.',
+        `Monthly volume (${summary.totalMessagesSent.toLocaleString()} msgs) exceeded quota (${summary.monthlyQuota.toLocaleString()} msgs) by ${summary.overageMessagesCount.toLocaleString()} messages.`,
       );
       recommendedActions.push(
         'Audit marketing broadcast audiences to suppress unengaged client numbers.',
       );
       recommendedActions.push(
-        'Submit invoice requisition to Internal Accounts for WhatsApp over-limit settlement.',
+        `Submit invoice requisition for Rs. ${summary.financials.totalExtraCostInr} (incl. GST) to Internal Accounts.`,
       );
     } else {
       recommendedActions.push(
-        'Current traffic patterns are optimal and well within allocated plan budget.',
+        `Current traffic (${summary.totalMessagesSent.toLocaleString()} msgs) is within allocated quota.`,
       );
     }
+
+    const companyName =
+      this.settingsService.get<string>('company_name') ||
+      this.configService.get<string>('COMPANY_NAME') ||
+      'Wealth Transformers India Pvt Ltd';
+    const hsnSacCode =
+      this.settingsService.get<string>('hsn_sac_code') ||
+      this.configService.get<string>('HSN_SAC_CODE') ||
+      '998413';
 
     return {
       reportId: `RPT-WT-${Date.now().toString(36).toUpperCase()}`,
       generatedAt: new Date().toISOString(),
-      companyName: 'Wealth Transformers India Pvt Ltd',
+      companyName,
       billingCycle: summary.billingCycle,
-      hsnSacCode: '998413', // Telecommunications and messaging services
+      hsnSacCode,
       usageSummary: summary,
       campaignAttributions,
       overLimitDetails: {
@@ -404,18 +395,48 @@ export class BillingService {
   }
 
   /**
-   * Dispatches the Extra Cost Report to the designated internal team.
+   * Dispatches the Extra Cost Report to the designated internal team via SMTP.
    */
   async shareReportWithInternalTeam(dto: ShareReportDto) {
     const report = await this.getDetailedExtraCostReport(dto.billingCycle);
 
+    const smtpHost = (this.configService.get<string>('SMTP_HOST') || '').trim();
+    if (!smtpHost) {
+      throw new ServiceUnavailableException(
+        'SMTP_HOST is not configured — cannot dispatch billing report email.',
+      );
+    }
+
+    const smtpPort = Number(this.configService.get<string>('SMTP_PORT') || 587);
+    const smtpUser = (this.configService.get<string>('SMTP_USER') || '').trim();
+    const smtpPass = (this.configService.get<string>('SMTP_PASS') || '').trim();
+    const smtpFrom =
+      (this.configService.get<string>('SMTP_FROM') || smtpUser || 'billing@wealthtransformers.in').trim();
+
+    const transporter = nodemailer.createTransport({
+      host: smtpHost,
+      port: smtpPort,
+      secure: smtpPort === 465,
+      ...(smtpUser && smtpPass ? { auth: { user: smtpUser, pass: smtpPass } } : {}),
+    });
+
+    await transporter.sendMail({
+      from: smtpFrom,
+      to: dto.recipients.join(', '),
+      subject: `[${report.companyName}] WhatsApp Billing Report (${report.billingCycle}) — ${report.reportId}`,
+      text: [
+        `Report ID: ${report.reportId}`,
+        `Billing Cycle: ${report.billingCycle}`,
+        `Total Messages Sent: ${report.usageSummary.totalMessagesSent}`,
+        `Estimated Extra Cost (INR): ${report.usageSummary.financials.totalExtraCostInr}`,
+        `Over Limit: ${report.usageSummary.isOverLimit ? 'YES' : 'NO'}`,
+      ].join('\n'),
+    });
+
     this.logger.log(
-      `Dispatching extra cost report [${report.reportId}] for cycle ${report.billingCycle} to internal team: ${dto.recipients.join(
-        ', ',
-      )}`,
+      `Dispatched extra cost report [${report.reportId}] for cycle ${report.billingCycle} to: ${dto.recipients.join(', ')}`,
     );
 
-    // In production, integrate email service / Slack / internal ticket
     return {
       success: true,
       reportId: report.reportId,
@@ -427,8 +448,36 @@ export class BillingService {
         totalMessagesSent: report.usageSummary.totalMessagesSent,
         extraCostInr: report.usageSummary.financials.totalExtraCostInr,
       },
-      message: `Extra cost report successfully generated and transmitted to ${dto.recipients.length} internal team stakeholder(s).`,
+      message: `Extra cost report emailed to ${dto.recipients.length} internal stakeholder(s).`,
     };
+  }
+
+  /**
+   * Executes a multi-step read-check-deduct quota/credit invariant under a PostgreSQL
+   * pessimistic row lock (`SELECT ... FOR UPDATE`) inside `prisma.$transaction`.
+   *
+   * Why pessimistic locking instead of optimistic locking here:
+   * Under high contention (e.g., concurrent campaign dispatches or burst message sends
+   * checking/deducting from the same monthly quota or credit balance), optimistic locking
+   * (`version` check + retry) suffers from thundering-herd conflict storms, repeated
+   * wasted work, and tail-latency spikes/starvation. `SELECT ... FOR UPDATE` serializes
+   * competing writers at the row level inside a short-lived transaction so the
+   * read -> validate -> deduct invariant is atomic on the first attempt.
+   */
+  async executeWithPessimisticQuotaLock<T>(
+    quotaSettingKey: string,
+    criticalSection: (
+      tx: Parameters<Parameters<PrismaService['$transaction']>[0]>[0],
+      lockedRow: { key: string; value: unknown } | null,
+    ) => Promise<T>,
+  ): Promise<T> {
+    return this.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRawUnsafe<Array<{ key: string; value: unknown }>>(
+        'SELECT key, value FROM "application_settings" WHERE key = $1 FOR UPDATE',
+        quotaSettingKey,
+      );
+      return criticalSection(tx, rows[0] ?? null);
+    });
   }
 
   /**

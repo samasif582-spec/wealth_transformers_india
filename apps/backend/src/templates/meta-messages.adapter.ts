@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Agent } from 'undici';
+import * as crypto from 'crypto';
 
 export interface TemplateComponentParameter {
   type: 'text' | 'image' | 'video' | 'document';
@@ -37,7 +38,7 @@ export interface MetaSendResult {
 }
 
 @Injectable()
-export class MetaMessagesAdapter {
+export class MetaMessagesAdapter implements OnModuleInit {
   private readonly logger = new Logger(MetaMessagesAdapter.name);
   private readonly httpAgent = new Agent({
     keepAliveTimeout: 30_000,
@@ -47,6 +48,22 @@ export class MetaMessagesAdapter {
   });
 
   constructor(private readonly config: ConfigService) {}
+
+  onModuleInit(): void {
+    const nodeEnv = (this.config.get<string>('NODE_ENV') || process.env['NODE_ENV'] || 'development').toLowerCase();
+    if (nodeEnv === 'production') {
+      if (this.dispatchMode === 'mock') {
+        throw new Error('DISPATCH_MODE=mock is forbidden in production (fail-closed)');
+      }
+      if (this.dispatchMode !== 'virtualized') {
+        const token = (this.config.get<string>('META_ACCESS_TOKEN') || process.env['META_ACCESS_TOKEN'] || '').trim();
+        const phoneId = (this.config.get<string>('META_PHONE_NUMBER_ID') || process.env['META_PHONE_NUMBER_ID'] || '').trim();
+        if (!token || token.startsWith('dev_') || token === 'mock_token' || !phoneId) {
+          throw new Error('Valid META_ACCESS_TOKEN and META_PHONE_NUMBER_ID are required in production live mode');
+        }
+      }
+    }
+  }
 
   public get metaToken(): string {
     const token = (this.config.get<string>('META_ACCESS_TOKEN') || process.env['META_ACCESS_TOKEN'] || '').trim();
@@ -85,24 +102,23 @@ export class MetaMessagesAdapter {
   }
 
   public get dispatchMode(): string {
-    return (this.config.get<string>('DISPATCH_MODE') || process.env['DISPATCH_MODE'] || 'mock').toLowerCase();
+    const nodeEnv = (this.config.get<string>('NODE_ENV') || process.env['NODE_ENV'] || 'development').toLowerCase();
+    const fallbackMode = nodeEnv === 'production' ? 'live' : 'mock';
+    return (this.config.get<string>('DISPATCH_MODE') || process.env['DISPATCH_MODE'] || fallbackMode).toLowerCase();
   }
 
   public get isMockMode(): boolean {
+    const nodeEnv = (this.config.get<string>('NODE_ENV') || process.env['NODE_ENV'] || 'development').toLowerCase();
+    if (nodeEnv === 'production') {
+      return false;
+    }
     if (this.dispatchMode === 'mock') {
       return true;
     }
     if (this.dispatchMode === 'virtualized') {
-      return false; // Virtualized mode executes real HTTP calls against mock-whatsapp-server
+      return false; // Virtualized mode executes real HTTP calls against simulator
     }
-    const token = this.metaToken;
-    const nodeEnv = this.config.get<string>('NODE_ENV') || process.env['NODE_ENV'] || 'development';
-    return (
-      !token ||
-      token.startsWith('dev_') ||
-      token === 'mock_token' ||
-      nodeEnv === 'test'
-    );
+    return nodeEnv === 'test';
   }
 
   private enforceZeroLeakageGuard(): void {
@@ -409,9 +425,21 @@ export class MetaMessagesAdapter {
     const normalizedTo = params.to.replace(/[^0-9]/g, '');
     const mode = this.dispatchMode;
 
-    if (mode === 'mock') {
+    if (this.isMockMode) {
       const mockWamid = `wamid.mock.media.${crypto.randomUUID()}`;
       return { success: true, wamid: mockWamid, mockMode: true };
+    }
+
+    this.enforceZeroLeakageGuard();
+
+    if (!this.metaToken || !this.phoneNumberId) {
+      return {
+        success: false,
+        mockMode: false,
+        errorCode: 'CONFIG_MISSING_CREDENTIALS',
+        errorMessage: 'Meta access token or phone number ID is missing',
+        errorCategory: 'PERMANENT',
+      };
     }
 
     const mediaPayload: Record<string, any> = { link: params.mediaUrl };

@@ -41,8 +41,9 @@ export const TemplateDetailPage: React.FC = () => {
     if (!templateId) return;
     try {
       setIsSyncing(true);
-      await apiClient.post(`/templates/${templateId}/sync-quality`);
-      toast.success('Meta Quality Verified', 'Template quality verified GREEN');
+      const res = await apiClient.post(`/templates/${templateId}/sync-quality`);
+      const rating = res.data?.qualityRating || res.data?.quality_rating || 'SYNCED';
+      toast.success('Meta Quality Synced', `Template quality rating: ${rating}`);
       fetchTemplate();
     } catch (err: any) {
       toast.error('Sync Error', err.message);
