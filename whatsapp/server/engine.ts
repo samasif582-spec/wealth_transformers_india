@@ -551,6 +551,7 @@ export class EmulatorEngine {
     string,
     { broadcastId: string; contactId: string }
   >();
+  private readonly messageIndex = new Map<string, { chatId: string; message: Message }>();
   private readonly broadcastPayloads = new Map<string, BroadcastCreateRequest>();
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly broadcastEmitTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -603,6 +604,7 @@ export class EmulatorEngine {
       }
       this.state.rateLimitUsage = this.rateLimiter.getSnapshot();
       this.compactLegacyState();
+      this.rebuildMessageIndex();
     } else {
       this.state = createSeedState(env);
       this.applyEnvClientSeeds();
@@ -679,12 +681,21 @@ export class EmulatorEngine {
     this.store.save(this.state);
   }
 
+  private rebuildMessageIndex(): void {
+    this.messageIndex.clear();
+    for (const [chatId, list] of Object.entries(this.state.messages || {})) {
+      for (const msg of list) {
+        this.messageIndex.set(msg.id, { chatId, message: msg });
+      }
+    }
+  }
+
   private persistDeferred(): void {
     if (this.persistTimer) return;
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
       this.store.save(this.state);
-    }, 180);
+    }, 400);
     this.pendingTimers.add(this.persistTimer);
   }
 
@@ -743,6 +754,7 @@ export class EmulatorEngine {
     this.greetedChatIds.clear();
     this.rateLimiter.reset();
     this.broadcastMessageIndex.clear();
+    this.messageIndex.clear();
     this.broadcastPayloads.clear();
     const effectiveEnv = variantOverride
       ? { ...this.env, variant: variantOverride }
@@ -883,17 +895,20 @@ export class EmulatorEngine {
   }
 
   // --- Contacts & Compliance (E.164, Block/Unblock, Opt-In/Out) ---
-  createContact(input: {
-    name: string;
-    profileName?: string;
-    phone: string;
-    about?: string;
-    isBot?: boolean;
-    isBusiness?: boolean;
-    avatarUrl?: string;
-    optInStatus?: OptInStatus;
-    optInSource?: string;
-  }): { contact: Contact; chat: Chat; error?: string } {
+  createContact(
+    input: {
+      name: string;
+      profileName?: string;
+      phone: string;
+      about?: string;
+      isBot?: boolean;
+      isBusiness?: boolean;
+      avatarUrl?: string;
+      optInStatus?: OptInStatus;
+      optInSource?: string;
+    },
+    deferPersist = false
+  ): { contact: Contact; chat: Chat; error?: string } {
     const cleanPhone = normalizeE164(input.phone);
     if (!isValidE164(cleanPhone)) {
       throw new Error('Invalid E.164 phone number (expected + followed by 7-15 digits, e.g. +14155550199)');
@@ -938,7 +953,11 @@ export class EmulatorEngine {
 
     this.state.contacts.push(contact);
     const chat = this.ensureDirectChat(contact);
-    this.persist();
+    if (deferPersist) {
+      this.persistDeferred();
+    } else {
+      this.persist();
+    }
     this.emit({ type: 'contact:updated', payload: contact });
     this.emit({ type: 'chat:updated', payload: chat });
     return { contact, chat };
@@ -1119,6 +1138,7 @@ export class EmulatorEngine {
 
     this.state.chats.unshift(chat);
     this.state.messages[chat.id] = [sysMsg];
+    this.messageIndex.set(sysMsg.id, { chatId: chat.id, message: sysMsg });
     this.persist();
     this.emit({ type: 'chat:updated', payload: chat });
     this.emit({ type: 'message:created', payload: { chatId: chat.id, message: sysMsg, chat } });
@@ -1155,6 +1175,9 @@ export class EmulatorEngine {
   clearChatMessages(chatId: string): Chat | null {
     const chat = this.state.chats.find((c) => c.id === chatId);
     if (!chat) return null;
+    for (const m of this.state.messages[chatId] || []) {
+      this.messageIndex.delete(m.id);
+    }
     this.state.messages[chatId] = [];
     chat.lastMessageId = null;
     chat.unreadCount = 0;
@@ -1167,6 +1190,9 @@ export class EmulatorEngine {
     const idx = this.state.chats.findIndex((c) => c.id === chatId);
     if (idx === -1) return false;
     this.state.chats.splice(idx, 1);
+    for (const m of this.state.messages[chatId] || []) {
+      this.messageIndex.delete(m.id);
+    }
     delete this.state.messages[chatId];
     this.persist();
     this.emit({ type: 'chat:deleted', payload: { chatId } });
@@ -1233,7 +1259,10 @@ export class EmulatorEngine {
       }
       directContact = this.state.contacts.find((c) => c.phone === cleanPhone);
       if (!directContact) {
-        const created = this.createContact({ name: cleanPhone, phone: cleanPhone });
+        const created = this.createContact(
+          { name: cleanPhone, phone: cleanPhone },
+          Boolean(params.deferPersist)
+        );
         directContact = created.contact;
         chat = created.chat;
       } else {
@@ -1564,6 +1593,7 @@ export class EmulatorEngine {
       this.state.messages[chat.id] = [];
     }
     this.state.messages[chat.id].push(message);
+    this.messageIndex.set(message.id, { chatId: chat.id, message });
     chat.lastMessageId = message.id;
     chat.lastMessageAt = now;
     if (chat.archived) chat.archived = false;
@@ -1647,6 +1677,7 @@ export class EmulatorEngine {
 
     if (!this.state.messages[chat.id]) this.state.messages[chat.id] = [];
     this.state.messages[chat.id].push(failedMsg);
+    this.messageIndex.set(failedMsg.id, { chatId: chat.id, message: failedMsg });
     chat.lastMessageId = failedMsg.id;
     chat.lastMessageAt = now;
     if (deferPersist) {
@@ -1795,6 +1826,7 @@ export class EmulatorEngine {
       this.state.messages[chat.id] = [];
     }
     this.state.messages[chat.id].push(message);
+    this.messageIndex.set(message.id, { chatId: chat.id, message });
     chat.lastMessageId = message.id;
     chat.lastMessageAt = now;
     if (optInChanged?.status !== 'opted_out') {
@@ -1953,9 +1985,14 @@ export class EmulatorEngine {
   }
 
   findMessage(messageId: string): Message | null {
-    for (const list of Object.values(this.state.messages)) {
+    const indexed = this.messageIndex.get(messageId);
+    if (indexed) return indexed.message;
+    for (const [chatId, list] of Object.entries(this.state.messages)) {
       const found = list.find((m) => m.id === messageId);
-      if (found) return found;
+      if (found) {
+        this.messageIndex.set(messageId, { chatId, message: found });
+        return found;
+      }
     }
     return null;
   }
@@ -1966,76 +2003,83 @@ export class EmulatorEngine {
     errorCode?: number,
     deferPersist = false
   ): Message | null {
-    for (const [chatId, list] of Object.entries(this.state.messages)) {
-      const msg = list.find((m) => m.id === messageId);
-      if (msg) {
-        msg.status = status;
-        if (status === 'failed') {
-          msg.error =
-            errorCode === 131047
-              ? META_ERRORS.RE_ENGAGEMENT_REQUIRED()
-              : errorCode === 131049
-                ? META_ERRORS.RECIPIENT_OPTED_OUT()
-                : errorCode === 131030
-                  ? META_ERRORS.INVALID_RECIPIENT()
-                  : errorCode === 131056
-                    ? META_ERRORS.PAIR_RATE_LIMIT()
-                    : errorCode === 130429
-                      ? META_ERRORS.THROUGHPUT_RATE_LIMIT()
-                      : META_ERRORS.MESSAGE_UNDELIVERABLE(
-                          `Failed receipt set with Meta error code ${errorCode || 131026}`
-                        );
-        } else {
-          msg.error = undefined;
+    let entry = this.messageIndex.get(messageId);
+    if (!entry) {
+      for (const [chatId, list] of Object.entries(this.state.messages)) {
+        const found = list.find((m) => m.id === messageId);
+        if (found) {
+          entry = { chatId, message: found };
+          this.messageIndex.set(messageId, entry);
+          break;
         }
-
-        const phoneCfg = this.getPhoneConfig(msg.phoneNumberId);
-        const category = msg.conversationCategory || 'SERVICE';
-        const rate = this.state.settings.pricingRatesUsd[category] ?? 0;
-
-        this.syncBroadcastRecipientStatus(msg.id, status, msg.error);
-
-        if (deferPersist) {
-          this.persistDeferred();
-        } else {
-          this.persist();
-        }
-        this.emit({ type: 'message:updated', payload: { chatId, message: msg } });
-        this.recordWebhook(
-          'message.status',
-          buildCloudWebhookEnvelope('statuses', phoneCfg, {
-            id: msg.id,
-            status,
-            timestamp: String(Math.floor(Date.now() / 1000)),
-            chat_id: chatId,
-            conversation: {
-              id: `conv_${chatId}`,
-              origin: { type: category.toLowerCase() },
-            },
-            pricing: {
-              billable: rate > 0,
-              pricing_model: 'CBP',
-              category: category.toLowerCase(),
-            },
-            ...(msg.error
-              ? {
-                  errors: [
-                    {
-                      code: msg.error.code,
-                      title: msg.error.title,
-                      message: msg.error.message,
-                      error_data: msg.error.errorData,
-                    },
-                  ],
-                }
-              : {}),
-          }),
-          phoneCfg.id
-        );
-        return msg;
       }
     }
-    return null;
+    if (!entry) return null;
+    const { chatId, message: msg } = entry;
+    msg.status = status;
+    if (status === 'failed') {
+      msg.error =
+        errorCode === 131047
+          ? META_ERRORS.RE_ENGAGEMENT_REQUIRED()
+          : errorCode === 131049
+            ? META_ERRORS.RECIPIENT_OPTED_OUT()
+            : errorCode === 131030
+              ? META_ERRORS.INVALID_RECIPIENT()
+              : errorCode === 131056
+                ? META_ERRORS.PAIR_RATE_LIMIT()
+                : errorCode === 130429
+                  ? META_ERRORS.THROUGHPUT_RATE_LIMIT()
+                  : META_ERRORS.MESSAGE_UNDELIVERABLE(
+                      `Failed receipt set with Meta error code ${errorCode || 131026}`
+                    );
+    } else {
+      msg.error = undefined;
+    }
+
+    const phoneCfg = this.getPhoneConfig(msg.phoneNumberId);
+    const category = msg.conversationCategory || 'SERVICE';
+    const rate = this.state.settings.pricingRatesUsd[category] ?? 0;
+
+    this.syncBroadcastRecipientStatus(msg.id, status, msg.error);
+
+    if (deferPersist) {
+      this.persistDeferred();
+    } else {
+      this.persist();
+    }
+    this.emit({ type: 'message:updated', payload: { chatId, message: msg } });
+    this.recordWebhook(
+      'message.status',
+      buildCloudWebhookEnvelope('statuses', phoneCfg, {
+        id: msg.id,
+        status,
+        timestamp: String(Math.floor(Date.now() / 1000)),
+        chat_id: chatId,
+        conversation: {
+          id: `conv_${chatId}`,
+          origin: { type: category.toLowerCase() },
+        },
+        pricing: {
+          billable: rate > 0,
+          pricing_model: 'CBP',
+          category: category.toLowerCase(),
+        },
+        ...(msg.error
+          ? {
+              errors: [
+                {
+                  code: msg.error.code,
+                  title: msg.error.title,
+                  message: msg.error.message,
+                  error_data: msg.error.errorData,
+                },
+              ],
+            }
+          : {}),
+      }),
+      phoneCfg.id
+    );
+    return msg;
   }
 
   markChatRead(chatId: string): Chat | null {
@@ -3027,6 +3071,7 @@ export class EmulatorEngine {
 
     const nextRoll = createBroadcastRollGenerator(this.state.failureInjection.seed);
     const intervalMs = Math.max(5, Math.floor((1000 / job.throughputPerSec) * job.concurrency));
+    const contactById = new Map(this.state.contacts.map((c) => [c.id, c]));
     let cursor = 0;
 
     const processBatch = () => {
@@ -3035,7 +3080,7 @@ export class EmulatorEngine {
 
       for (let i = cursor; i < batchEnd; i++) {
         const rec = job.recipients[i];
-        const contact = this.state.contacts.find((c) => c.id === rec.contactId);
+        const contact = contactById.get(rec.contactId);
         if (!contact) {
           rec.status = 'failed';
           rec.failedAt = new Date().toISOString();

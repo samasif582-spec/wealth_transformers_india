@@ -59,6 +59,19 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
       10,
     );
 
+    const rateLimitMax = parseInt(
+      this.config.get<string>('WORKER_RATE_LIMIT_MAX') ||
+        process.env['WORKER_RATE_LIMIT_MAX'] ||
+        '50',
+      10,
+    );
+    const rateLimitDuration = parseInt(
+      this.config.get<string>('WORKER_RATE_LIMIT_DURATION_MS') ||
+        process.env['WORKER_RATE_LIMIT_DURATION_MS'] ||
+        '1000',
+      10,
+    );
+
     const connection = this.injectedQueueConfig || getRedisConnection(this.config);
 
     try {
@@ -70,6 +83,10 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         {
           connection,
           concurrency,
+          limiter: {
+            max: rateLimitMax,
+            duration: rateLimitDuration,
+          },
         },
       );
 
@@ -79,10 +96,24 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         );
       });
 
-      this.worker.on('failed', (job: Job | undefined, err: Error) => {
+      this.worker.on('failed', async (job: Job<SendMessageJobPayload> | undefined, err: Error) => {
         this.logger.warn(
           `Job ${job?.id} on queue ${QUEUE_NAMES.CAMPAIGN_MESSAGES} failed: ${err.message}`,
         );
+        if (job && job.data?.idempotencyKey) {
+          const maxAttempts = job.opts?.attempts ?? 1;
+          if (job.attemptsMade >= maxAttempts) {
+            await this.updateMessageLogStatus(job.data.idempotencyKey, DeliveryStatus.FAILED, {
+              errorCode: 'MAX_RETRIES_EXHAUSTED',
+              errorMessage: err.message,
+              failedAt: new Date(),
+              retryCount: job.attemptsMade,
+            });
+            if (job.data.campaignId) {
+              await this.checkAndUpdateCampaignCompletion(job.data.campaignId);
+            }
+          }
+        }
       });
 
       this.worker.on('error', (err: Error) => {
@@ -226,6 +257,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
               'Marketing broadcasts are blocked pending authorized SEBI/AMFI regulatory verification',
             failedAt: new Date(),
           });
+          if (campaignId) await this.checkAndUpdateCampaignCompletion(campaignId);
           return { status: 'BLOCKED', reason: 'SEBI_COMPLIANCE_GATE' };
         }
       }
@@ -474,18 +506,15 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
       });
 
       if (remainingUnfinished === 0) {
-        const campaign = await this.prisma.campaign.findUnique({
-          where: { id: campaignId },
+        const res = await this.prisma.campaign.updateMany({
+          where: { id: campaignId, status: CampaignStatus.EXECUTING },
+          data: {
+            status: CampaignStatus.COMPLETED,
+            completedAt: new Date(),
+          },
         });
 
-        if (campaign && campaign.status === CampaignStatus.EXECUTING) {
-          await this.prisma.campaign.update({
-            where: { id: campaignId },
-            data: {
-              status: CampaignStatus.COMPLETED,
-              completedAt: new Date(),
-            },
-          });
+        if (res.count > 0) {
           await this.prisma.campaignStateTransition
             .create({
               data: {
@@ -496,7 +525,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
               },
             })
             .catch(() => {});
-          this.logger.log(`🎉 Campaign ${campaign.name} (${campaignId}) marked COMPLETED`);
+          this.logger.log(`🎉 Campaign ${campaignId} marked COMPLETED`);
         }
       }
     } catch (err: any) {

@@ -245,20 +245,22 @@ export class CampaignsService {
       this.prisma.messageLog.count({ where: { campaignId: id } }),
     ]);
     if (totalCount > 0 && queuedCount === 0) {
-      await this.prisma.campaign.updateMany({
+      const res = await this.prisma.campaign.updateMany({
         where: { id, status: CampaignStatus.EXECUTING },
         data: { status: CampaignStatus.COMPLETED, completedAt: new Date() },
       });
-      await this.prisma.campaignStateTransition
-        .create({
-          data: {
-            campaignId: id,
-            fromStatus: CampaignStatus.EXECUTING,
-            toStatus: CampaignStatus.COMPLETED,
-            note: 'All recipients processed',
-          },
-        })
-        .catch(() => {});
+      if (res.count > 0) {
+        await this.prisma.campaignStateTransition
+          .create({
+            data: {
+              campaignId: id,
+              fromStatus: CampaignStatus.EXECUTING,
+              toStatus: CampaignStatus.COMPLETED,
+              note: 'All recipients processed',
+            },
+          })
+          .catch(() => {});
+      }
       return true;
     }
     return false;

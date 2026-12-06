@@ -106,7 +106,7 @@ const handleSendMessage = async (req: Request, res: Response) => {
           updatedAt: new Date().toISOString(),
           direction: 'outbound',
         };
-        store.messages.push(virtualMsg);
+        store.addMessage(virtualMsg);
 
         // Schedule failure webhook
         setTimeout(() => {
@@ -146,7 +146,7 @@ const handleSendMessage = async (req: Request, res: Response) => {
     updatedAt: new Date().toISOString(),
     direction: 'outbound',
   };
-  store.messages.push(virtualMsg);
+  store.addMessage(virtualMsg);
 
   // Auto-relay outbound message to cloned WhatsApp Web emulator only when explicitly enabled
   const waSimRelayUrl =
@@ -177,12 +177,12 @@ const handleSendMessage = async (req: Request, res: Response) => {
     }
   }
 
-  // Auto-schedule delivered and read webhooks if enabled
+  // Auto-schedule delivered and (opt-in) read webhooks if enabled
   if (store.config.autoDeliverMs > 0) {
-    setTimeout(() => {
+    setTimeout(async () => {
       virtualMsg.status = 'delivered';
       virtualMsg.updatedAt = new Date().toISOString();
-      WebhookDispatcher.dispatchStatusUpdate({
+      await WebhookDispatcher.dispatchStatusUpdate({
         wamid,
         status: 'delivered',
         recipientPhone,
@@ -194,7 +194,7 @@ const handleSendMessage = async (req: Request, res: Response) => {
         setTimeout(() => {
           virtualMsg.status = 'read';
           virtualMsg.updatedAt = new Date().toISOString();
-          WebhookDispatcher.dispatchStatusUpdate({
+          void WebhookDispatcher.dispatchStatusUpdate({
             wamid,
             status: 'read',
             recipientPhone,

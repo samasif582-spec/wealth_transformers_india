@@ -24,8 +24,8 @@ export class StateStore {
     latencyMs: 10,
     failureRate: 0,
     forcedError: null,
-    autoDeliverMs: 80,
-    autoReadMs: 200,
+    autoDeliverMs: Number(process.env.MOCK_AUTO_DELIVER_MS ?? 80),
+    autoReadMs: Number(process.env.MOCK_AUTO_READ_MS ?? 0),
     dropWebhooks: false,
     webhookUrl: process.env.SUT_WEBHOOK_URL || 'http://localhost:3000/api/v1/webhooks/meta',
     webhookSecret: (() => {
@@ -173,9 +173,16 @@ export class StateStore {
       details,
     };
     this.traces.unshift(trace);
-    // Keep max 1000 traces in memory
-    if (this.traces.length > 1000) {
-      this.traces.length = 1000;
+    // Keep max 5000 traces in memory so 1,324+ broadcasts don't truncate mid-run
+    if (this.traces.length > 5000) {
+      this.traces.length = 5000;
+    }
+  }
+
+  public addMessage(msg: VirtualMessage): void {
+    this.messages.push(msg);
+    if (this.messages.length > 10000) {
+      this.messages.splice(0, this.messages.length - 10000);
     }
   }
 

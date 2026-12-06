@@ -54,6 +54,7 @@ describe('CampaignWorker', () => {
           useValue: {
             client: {
               findUnique: jest.fn().mockResolvedValue(mockClient),
+              updateMany: jest.fn().mockResolvedValue({ count: 1 }),
             },
             messageTemplate: {
               findUnique: jest.fn().mockResolvedValue(mockTemplate),
@@ -61,6 +62,10 @@ describe('CampaignWorker', () => {
             campaign: {
               findUnique: jest.fn().mockResolvedValue(null),
               update: jest.fn().mockResolvedValue({}),
+              updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+            },
+            campaignStateTransition: {
+              create: jest.fn().mockResolvedValue({}),
             },
             messageLog: {
               updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -72,6 +77,7 @@ describe('CampaignWorker', () => {
           provide: RedisService,
           useValue: {
             get: jest.fn().mockResolvedValue(null),
+            invalidateCachePrefix: jest.fn().mockResolvedValue(undefined),
           },
         },
         {

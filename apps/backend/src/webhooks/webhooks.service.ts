@@ -164,10 +164,21 @@ export class WebhooksService {
 
     const currentRank = STATUS_RANKS[existingLog.deliveryStatus] || 0;
     const nextRank = STATUS_RANKS[incomingStatus];
+    const isAmbiguousReconciliation =
+      existingLog.deliveryStatus === DeliveryStatus.FAILED &&
+      existingLog.errorCode === 'AMBIGUOUS_TIMEOUT' &&
+      (incomingStatus === DeliveryStatus.SENT ||
+        incomingStatus === DeliveryStatus.DELIVERED ||
+        incomingStatus === DeliveryStatus.READ);
 
-    // Monotonic guard: only update if next status rank is greater
-    if (nextRank > currentRank) {
+    // Monotonic guard: only update if next status rank is greater (or reconciling an AMBIGUOUS_TIMEOUT)
+    if (nextRank > currentRank || isAmbiguousReconciliation) {
       const updateData: any = { deliveryStatus: incomingStatus };
+      if (isAmbiguousReconciliation) {
+        updateData.errorCode = null;
+        updateData.errorMessage = null;
+        updateData.failedAt = null;
+      }
       if (incomingStatus === DeliveryStatus.SENT) updateData.sentAt = timestamp;
       if (incomingStatus === DeliveryStatus.DELIVERED) updateData.deliveredAt = timestamp;
       if (incomingStatus === DeliveryStatus.READ) updateData.readAt = timestamp;

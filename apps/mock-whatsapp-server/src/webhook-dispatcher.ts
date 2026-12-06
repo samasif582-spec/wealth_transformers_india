@@ -5,9 +5,11 @@ import { URL } from 'url';
 import { store } from './store';
 
 export class WebhookDispatcher {
-  private static readonly MAX_CONCURRENT_WEBHOOKS = 16;
+  private static readonly MAX_CONCURRENT_WEBHOOKS = 24;
   private static activeDispatches = 0;
   private static readonly waitQueue: Array<() => void> = [];
+  private static readonly httpAgent = new http.Agent({ keepAlive: true, maxSockets: 32 });
+  private static readonly httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 32 });
 
   private static async acquireSlot(): Promise<void> {
     if (this.activeDispatches < this.MAX_CONCURRENT_WEBHOOKS) {
@@ -47,19 +49,23 @@ export class WebhookDispatcher {
       payload,
     });
 
-    const retryDelaysMs = [0, 500, 1500];
+    const retryDelaysMs = [0, 500, 1500, 3500, 7500];
     let lastError = 'Network error';
 
-    await this.acquireSlot();
     try {
       const parsedUrl = new URL(webhookUrlStr);
       const isHttps = parsedUrl.protocol === 'https:';
       const transport = isHttps ? https : http;
+      const agent = isHttps ? this.httpsAgent : this.httpAgent;
 
       for (let attempt = 0; attempt < retryDelaysMs.length; attempt++) {
         if (retryDelaysMs[attempt] > 0) {
+          // Release concurrency slot during backoff so other webhooks are not starved
           await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
         }
+
+        let shouldRetry = false;
+        await this.acquireSlot();
         try {
           await new Promise<void>((resolve, reject) => {
             const req = transport.request(
@@ -68,13 +74,14 @@ export class WebhookDispatcher {
                 port: parsedUrl.port || (isHttps ? 443 : 80),
                 path: parsedUrl.pathname + parsedUrl.search,
                 method: 'POST',
+                agent,
                 headers: {
                   'Content-Type': 'application/json',
                   'Content-Length': Buffer.byteLength(payloadString),
                   'X-Hub-Signature-256': `sha256=${signature}`,
                   'User-Agent': 'Meta-WhatsApp-Cloud-API-Simulator/1.0',
                 },
-                timeout: 10000,
+                timeout: 15000,
               },
               (res) => {
                 let resData = '';
@@ -82,6 +89,10 @@ export class WebhookDispatcher {
                 res.on('end', () => {
                   if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
                     resolve();
+                  } else if (res.statusCode && res.statusCode < 500 && res.statusCode !== 429) {
+                    const err: any = new Error(`Webhook endpoint returned HTTP ${res.statusCode}: ${resData}`);
+                    err.nonRetryable = true;
+                    reject(err);
                   } else {
                     reject(new Error(`Webhook endpoint returned HTTP ${res.statusCode}: ${resData}`));
                   }
@@ -92,7 +103,7 @@ export class WebhookDispatcher {
             req.on('error', (err) => reject(err));
             req.on('timeout', () => {
               req.destroy();
-              reject(new Error('Webhook request timed out after 10000ms'));
+              reject(new Error('Webhook request timed out after 15000ms'));
             });
 
             req.write(payloadString);
@@ -102,7 +113,12 @@ export class WebhookDispatcher {
           return true;
         } catch (err: any) {
           lastError = err?.message || 'Network error';
+          shouldRetry = !err?.nonRetryable;
+        } finally {
+          this.releaseSlot();
         }
+
+        if (!shouldRetry) break;
       }
 
       store.addTrace('WEBHOOK_DISPATCHED', {
@@ -120,8 +136,6 @@ export class WebhookDispatcher {
       });
       console.warn(`[MockWhatsAppServer] Webhook dispatch error: ${err.message}`);
       return false;
-    } finally {
-      this.releaseSlot();
     }
   }
 

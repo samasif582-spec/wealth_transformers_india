@@ -27,7 +27,7 @@ export function verifyHubSignature256(
   return crypto.timingSafeEqual(a, b);
 }
 
-const MAX_CONCURRENT_WEBHOOKS = 20;
+const MAX_CONCURRENT_WEBHOOKS = 24;
 let activeWebhookDispatches = 0;
 const webhookWaitQueue: Array<() => void> = [];
 
@@ -78,19 +78,21 @@ export async function dispatchWebhook(input: WebhookDispatchInput): Promise<Webh
     headers['X-Hub-Signature-256'] = signature;
   }
 
-  const retryDelaysMs = [0, 500, 1500];
+  const retryDelaysMs = [0, 500, 1500, 3500, 7500];
   let lastError = 'Network error';
   let lastStatus: number | null = null;
 
-  await acquireWebhookSlot();
-  try {
-    for (let attempt = 0; attempt < retryDelaysMs.length; attempt++) {
-      if (retryDelaysMs[attempt] > 0) {
-        await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
-      }
+  for (let attempt = 0; attempt < retryDelaysMs.length; attempt++) {
+    if (retryDelaysMs[attempt] > 0) {
+      // Release concurrency slot during backoff so other webhooks are not starved
+      await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
+    }
 
+    let shouldRetry = false;
+    await acquireWebhookSlot();
+    try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 10000);
+      const timeout = setTimeout(() => controller.abort(), 15000);
 
       try {
         const res = await fetch(input.targetUrl, {
@@ -102,7 +104,7 @@ export async function dispatchWebhook(input: WebhookDispatchInput): Promise<Webh
         clearTimeout(timeout);
         lastStatus = res.status;
 
-        if (res.ok || res.status < 500) {
+        if (res.ok || (res.status < 500 && res.status !== 429)) {
           const durationMs = Date.now() - startedAt;
           return {
             id,
@@ -119,13 +121,17 @@ export async function dispatchWebhook(input: WebhookDispatchInput): Promise<Webh
           };
         }
         lastError = `HTTP ${res.status} ${res.statusText}`;
+        shouldRetry = true;
       } catch (err) {
         clearTimeout(timeout);
         lastError = err instanceof Error ? err.message : 'Network error';
+        shouldRetry = true;
       }
+    } finally {
+      releaseWebhookSlot();
     }
-  } finally {
-    releaseWebhookSlot();
+
+    if (!shouldRetry) break;
   }
 
   const durationMs = Date.now() - startedAt;
