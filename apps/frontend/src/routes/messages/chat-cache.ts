@@ -82,12 +82,7 @@ export async function clearAllPiiCaches(): Promise<void> {
   try {
     for (let i = window.localStorage.length - 1; i >= 0; i--) {
       const k = window.localStorage.key(i);
-      if (
-        k &&
-        (k.startsWith('wt:msgs:') ||
-          k.startsWith('wt:chat-list:') ||
-          k === 'wt_auth_session')
-      ) {
+      if (k && (k.startsWith('wt:') || k === 'wt_auth_session')) {
         window.localStorage.removeItem(k);
       }
     }

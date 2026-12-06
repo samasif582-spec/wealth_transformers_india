@@ -11,16 +11,61 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../../lib/api-client';
 
-function resolveMediaUrl(url?: string): string | undefined {
-  if (!url) return undefined;
-  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('blob:') || url.startsWith('data:')) {
-    return url;
+const SAFE_DATA_IMAGE_REGEX = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i;
+
+/**
+ * Sanitizes href URLs so only http:, https:, or relative /api/... paths are permitted.
+ */
+export function sanitizeSafeHref(url?: string | null): string | undefined {
+  if (!url || typeof url !== 'string') return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+
+  if (trimmed.startsWith('/api/')) {
+    return trimmed;
   }
-  if (url.startsWith('/api/')) {
-    const base = (apiClient.defaults.baseURL || '').replace(/\/api\/v1\/?$/, '');
-    return base ? `${base}${url}` : url;
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return trimmed;
+    }
+    return undefined;
+  } catch {
+    return undefined;
   }
-  return url;
+}
+
+/**
+ * Resolves chat media URLs while restricting to safe image data URIs, http(s), or relative / paths.
+ */
+export function resolveMediaUrl(url?: string | null): string | undefined {
+  if (!url || typeof url !== 'string') return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+
+  if (SAFE_DATA_IMAGE_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    if (trimmed.startsWith('/api/')) {
+      const base = (apiClient.defaults.baseURL || '').replace(/\/api\/v1\/?$/, '');
+      return base ? `${base}${trimmed}` : trimmed;
+    }
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return trimmed;
+    }
+  } catch {
+    return undefined;
+  }
+
+  return undefined;
 }
 
 export interface ClientMessageItem {
@@ -58,7 +103,7 @@ function renderTextWithLinks(text: string) {
     part.startsWith('http://') || part.startsWith('https://') ? (
       <a
         key={i}
-        href={part}
+        href={sanitizeSafeHref(part)}
         target="_blank"
         rel="noopener noreferrer"
         className="underline text-[#0071E3] dark:text-[#0A84FF] hover:opacity-80 break-all"
@@ -81,6 +126,7 @@ interface MessageBubbleProps {
 export const MessageBubble = React.memo<MessageBubbleProps>(
   ({ m, isRetrying, onLightbox, onRetry }) => {
     const isOut = m.direction === 'outbound';
+    const resolvedMediaUrl = resolveMediaUrl(m.mediaUrl);
     return (
       <div className={`flex ${isOut ? 'justify-end' : 'justify-start'}`}>
         <div
@@ -104,14 +150,14 @@ export const MessageBubble = React.memo<MessageBubbleProps>(
             </div>
           )}
 
-          {m.mediaUrl && m.mediaType === 'image' && (
+          {resolvedMediaUrl && m.mediaType === 'image' && (
             <button
               type="button"
-              onClick={() => onLightbox(resolveMediaUrl(m.mediaUrl)!)}
+              onClick={() => onLightbox(resolvedMediaUrl)}
               className="block mb-1.5 rounded-xl overflow-hidden cursor-pointer hover:opacity-95 transition-opacity bg-black/5 dark:bg-white/5 min-h-[120px]"
             >
               <img
-                src={resolveMediaUrl(m.mediaUrl)}
+                src={resolvedMediaUrl}
                 alt="Attachment"
                 loading="lazy"
                 className="max-h-64 min-h-[120px] rounded-xl object-cover"
@@ -119,9 +165,9 @@ export const MessageBubble = React.memo<MessageBubbleProps>(
             </button>
           )}
 
-          {m.mediaUrl && m.mediaType === 'document' && (
+          {resolvedMediaUrl && m.mediaType === 'document' && (
             <a
-              href={resolveMediaUrl(m.mediaUrl)}
+              href={sanitizeSafeHref(resolvedMediaUrl)}
               target="_blank"
               rel="noopener noreferrer"
               className="flex items-center gap-2 p-2.5 mb-1.5 rounded-xl bg-black/5 dark:bg-black/20 hover:bg-black/10 transition-colors"
@@ -150,7 +196,7 @@ export const MessageBubble = React.memo<MessageBubbleProps>(
                 btn.url ? (
                   <a
                     key={bIdx}
-                    href={btn.url}
+                    href={sanitizeSafeHref(btn.url)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-black/[0.04] dark:bg-white/[0.08] hover:bg-black/[0.08] dark:hover:bg-white/[0.14] text-[#0071E3] dark:text-[#0A84FF] text-xs font-semibold transition-colors"

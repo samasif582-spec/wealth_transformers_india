@@ -33,6 +33,9 @@ import { RedisModule } from '../redis/redis.module';
             keyid: config.get<string>('JWT_KEY_ID', 'wt-rs256-v2'),
             expiresIn: Number(config.get<number>('JWT_ACCESS_TOKEN_TTL', 900)),
           },
+          verifyOptions: {
+            algorithms: ['RS256'],
+          },
         };
       },
     }),

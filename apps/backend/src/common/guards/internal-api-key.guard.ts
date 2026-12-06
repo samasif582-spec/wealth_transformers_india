@@ -23,9 +23,9 @@ export class InternalApiKeyGuard implements CanActivate {
 
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest<Request>();
-    const providedKey = req.headers['x-internal-api-key'] as string;
+    const providedKey = req.headers['x-internal-api-key'];
 
-    if (!providedKey) {
+    if (typeof providedKey !== 'string' || providedKey.length === 0) {
       throw new UnauthorizedException('Missing X-Internal-Api-Key header');
     }
 

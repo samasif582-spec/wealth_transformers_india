@@ -24,24 +24,20 @@ export class MetaSignatureGuard implements CanActivate {
 
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest<Request>();
-    const signature = req.headers['x-hub-signature-256'] as string;
+    const signature = req.headers['x-hub-signature-256'];
 
-    if (!signature || !signature.startsWith('sha256=')) {
+    if (typeof signature !== 'string' || !signature.startsWith('sha256=')) {
       this.logger.warn(`Rejected webhook missing or malformed X-Hub-Signature-256 from IP ${req.ip}`);
       throw new ForbiddenException('Missing or malformed X-Hub-Signature-256 header');
     }
 
-    const rawPayload = (req as any).rawBody
-      ? (req as any).rawBody
-      : typeof req.body === 'string'
-        ? req.body
-        : JSON.stringify(req.body);
+    const rawPayload = (req as any).rawBody;
+    if (!Buffer.isBuffer(rawPayload)) {
+      this.logger.warn(`Rejected webhook missing rawBody buffer from IP ${req.ip}`);
+      throw new ForbiddenException('Raw request body required for HMAC signature verification');
+    }
 
-    const payloadBuffer = Buffer.isBuffer(rawPayload)
-      ? rawPayload
-      : Buffer.from(typeof rawPayload === 'string' ? rawPayload : JSON.stringify(rawPayload), 'utf8');
-
-    const expectedHex = crypto.createHmac('sha256', this.appSecret).update(payloadBuffer).digest('hex');
+    const expectedHex = crypto.createHmac('sha256', this.appSecret).update(rawPayload).digest('hex');
     const expectedSignature = `sha256=${expectedHex}`;
 
     const sigBuffer = Buffer.from(signature, 'utf8');

@@ -13,6 +13,7 @@ import { SkipThrottle } from '@nestjs/throttler';
 import { Response } from 'express';
 import { Public } from '../common/decorators/public.decorator';
 import { ConfigService } from '@nestjs/config';
+import * as crypto from 'crypto';
 import { MetaSignatureGuard } from './guards/meta-signature.guard';
 import { WebhooksService } from './webhooks.service';
 
@@ -33,12 +34,21 @@ export class WebhooksController {
     @Query('hub.challenge') challenge: string,
     @Res() res: Response,
   ): void {
-    const verifyToken = this.config.get<string>('META_VERIFY_TOKEN');
-    if (mode === 'subscribe' && token === verifyToken) {
-      res.status(200).send(challenge);
-    } else {
-      res.status(403).send('Forbidden');
+    const verifyToken = (this.config.get<string>('META_VERIFY_TOKEN') || '').trim();
+    if (
+      mode === 'subscribe' &&
+      verifyToken.length > 0 &&
+      typeof token === 'string' &&
+      token.length > 0
+    ) {
+      const a = crypto.createHash('sha256').update(token, 'utf8').digest();
+      const b = crypto.createHash('sha256').update(verifyToken, 'utf8').digest();
+      if (crypto.timingSafeEqual(a, b)) {
+        res.status(200).send(challenge);
+        return;
+      }
     }
+    res.status(403).send('Forbidden');
   }
 
   /** Meta webhook POST — return 200 fast, process async - supports both /meta and /whatsapp */

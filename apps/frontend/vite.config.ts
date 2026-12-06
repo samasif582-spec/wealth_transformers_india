@@ -12,11 +12,23 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          'react-vendor': ['react', 'react-dom', 'react-router-dom', '@tanstack/react-query', 'zustand'],
-          recharts: ['recharts'],
-          'framer-motion': ['framer-motion'],
-          'lucide-react': ['lucide-react'],
+        manualChunks(id: string) {
+          if (!id.includes('node_modules')) return undefined;
+          if (
+            id.includes('/react/') ||
+            id.includes('\\react\\') ||
+            id.includes('/react-dom/') ||
+            id.includes('\\react-dom\\') ||
+            id.includes('react-router-dom') ||
+            id.includes('@tanstack/react-query') ||
+            id.includes('zustand')
+          ) {
+            return 'react-vendor';
+          }
+          if (id.includes('recharts')) return 'recharts';
+          if (id.includes('framer-motion')) return 'framer-motion';
+          if (id.includes('lucide-react')) return 'lucide-react';
+          return undefined;
         },
       },
     },

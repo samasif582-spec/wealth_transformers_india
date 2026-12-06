@@ -9,6 +9,7 @@ import {
   HttpCode,
   HttpStatus,
   ParseUUIDPipe,
+  BadRequestException,
   Res,
 } from '@nestjs/common';
 import { Response } from 'express';
@@ -22,6 +23,20 @@ import { CampaignsService } from './campaigns.service';
 import { CampaignArchiveService } from './campaign-archive.service';
 import { CreateCampaignDto } from './dto/create-campaign.dto';
 import { QueryCampaignsDto } from './dto/query-campaigns.dto';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function validateArchiveIds(ids: unknown): string[] {
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 10) {
+    throw new BadRequestException('ids must be a non-empty array of at most 10 campaign UUIDs');
+  }
+  for (const id of ids) {
+    if (typeof id !== 'string' || !UUID_REGEX.test(id)) {
+      throw new BadRequestException('Each campaign ID must be a valid UUID');
+    }
+  }
+  return ids;
+}
 
 @Controller('campaigns')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -63,21 +78,21 @@ export class CampaignsController {
   @Roles(UserRole.Super_Admin, UserRole.Admin)
   @HttpCode(HttpStatus.OK)
   startExportJob(@Body('ids') ids: string[]) {
-    return this.archiveService.startExportJob(ids);
+    return this.archiveService.startExportJob(validateArchiveIds(ids));
   }
 
   @Post('jobs/delete')
   @Roles(UserRole.Super_Admin, UserRole.Admin)
   @HttpCode(HttpStatus.OK)
   startDeleteJob(@Body('ids') ids: string[]) {
-    return this.archiveService.startDeleteJob(ids);
+    return this.archiveService.startDeleteJob(validateArchiveIds(ids));
   }
 
   @Post('jobs/backup-delete')
   @Roles(UserRole.Super_Admin, UserRole.Admin)
   @HttpCode(HttpStatus.OK)
   startBackupAndDeleteJob(@Body('ids') ids: string[]) {
-    return this.archiveService.startBackupAndDeleteJob(ids);
+    return this.archiveService.startBackupAndDeleteJob(validateArchiveIds(ids));
   }
 
   @Get('jobs/:jobId')

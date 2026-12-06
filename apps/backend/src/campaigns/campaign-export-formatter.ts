@@ -1,3 +1,5 @@
+import * as dns from 'dns/promises';
+import * as net from 'net';
 import ExcelJS from 'exceljs';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -83,8 +85,91 @@ export function detectImageExtension(buf: Buffer): 'png' | 'jpeg' | null {
 }
 
 /**
+ * Checks if an IPv4 or IPv6 address falls in loopback, private, link-local, CGNAT, or unspecified ranges.
+ */
+export function isPrivateOrReservedIp(ip: string): boolean {
+  const lower = ip.toLowerCase().trim();
+  if (!lower) return true;
+
+  // Strip IPv4-mapped IPv6 prefix (::ffff:127.0.0.1 or ::ffff:7f00:1)
+  if (lower.startsWith('::ffff:')) {
+    const mapped = lower.slice(7);
+    if (net.isIPv4(mapped)) {
+      return isPrivateOrReservedIp(mapped);
+    }
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
+    if (hexMatch) {
+      const hi = parseInt(hexMatch[1], 16);
+      const lo = parseInt(hexMatch[2], 16);
+      const dotted = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return isPrivateOrReservedIp(dotted);
+    }
+    return true;
+  }
+  const v4 = lower;
+  if (net.isIPv4(v4)) {
+    const parts = v4.split('.').map((p) => parseInt(p, 10));
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // Cloud metadata / link-local
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a >= 224) return true; // Multicast / reserved
+    return false;
+  }
+
+  if (net.isIPv6(lower)) {
+    if (lower === '::' || lower === '::1') return true;
+    if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // ULA fc00::/7
+    if (lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb')) {
+      return true; // Link-local fe80::/10
+    }
+    if (lower.startsWith('ff')) return true; // Multicast
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Validates that an external media URL uses http(s), has no embedded credentials,
+ * and resolves solely to public non-reserved IP addresses (SSRF protection).
+ */
+export async function assertSafeExternalImageUrl(rawUrl: string): Promise<URL> {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Only http/https image URLs are allowed');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('URLs with embedded credentials are not allowed');
+  }
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (!hostname || hostname.toLowerCase() === 'localhost') {
+    throw new Error('Localhost URLs are not allowed');
+  }
+  if (net.isIP(hostname)) {
+    if (isPrivateOrReservedIp(hostname)) {
+      throw new Error(`Blocked private/reserved IP: ${hostname}`);
+    }
+    return parsed;
+  }
+  const records = await dns.lookup(hostname, { all: true });
+  if (!records || records.length === 0) {
+    throw new Error(`DNS resolution failed for ${hostname}`);
+  }
+  for (const rec of records) {
+    if (isPrivateOrReservedIp(rec.address)) {
+      throw new Error(`Blocked private/reserved resolved IP for ${hostname}`);
+    }
+  }
+  return parsed;
+}
+
+/**
  * Resolves a template's header image from a `data:image/*;base64,...` URI or an HTTP(S) URL.
- * Returns `null` gracefully on missing, unsupported, oversized, or unreachable images.
+ * Returns `null` gracefully on missing, unsupported, oversized, SSRF-blocked, or unreachable images.
  */
 export async function resolveTemplateHeaderImage(
   headerMediaUrl?: string | null,
@@ -112,8 +197,10 @@ export async function resolveTemplateHeaderImage(
 
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
     try {
-      const response = await fetch(trimmed, {
+      const safeUrl = await assertSafeExternalImageUrl(trimmed);
+      const response = await fetch(safeUrl.toString(), {
         signal: AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS),
+        redirect: 'error',
       });
       if (!response.ok) return null;
       const contentLength = Number(response.headers.get('content-length') || '0');

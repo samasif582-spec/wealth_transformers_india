@@ -40,14 +40,9 @@ import { RolesGuard } from './auth/guards/roles.guard';
     // ── Rate limiting ───────────────────────────────────────────────────────
     ThrottlerModule.forRoot([
       {
-        name: 'short',
-        ttl: 60000,   // 1 minute
-        limit: (process.env['NODE_ENV'] === 'test' || process.env['NODE_ENV'] === 'development') ? 10000 : 100,   // 100 req/min per authenticated user
-      },
-      {
-        name: 'auth',
-        ttl: 60000,
-        limit: (process.env['NODE_ENV'] === 'test' || process.env['NODE_ENV'] === 'development') ? 10000 : 20,    // 20 req/min for unauthenticated endpoints
+        name: 'default',
+        ttl: 60000, // 1 minute
+        limit: process.env['NODE_ENV'] === 'production' ? 100 : 1000,
       },
     ]),
 

@@ -11,6 +11,7 @@ import {
 } from '../chat/auto-reply.config';
 import { MetaMessagesAdapter } from '../templates/meta-messages.adapter';
 import { RedisService } from '../redis/redis.service';
+import { PqcColumnService } from '../crypto/pqc-column.service';
 import * as crypto from 'crypto';
 import { DeliveryStatus, ConsentStatus, ConsentSource } from '@prisma/client';
 
@@ -63,7 +64,15 @@ export class WebhooksService {
     @Optional() private readonly settingsService?: SettingsService,
     @Optional() private readonly metaAdapter?: MetaMessagesAdapter,
     @Optional() private readonly redis?: RedisService,
+    @Optional() private readonly pqcColumn?: PqcColumnService,
   ) {}
+
+  private maskPhone(phone: string): string {
+    const clean = phone.trim();
+    if (clean.length <= 4) return '****';
+    const prefix = clean.startsWith('+') ? clean.slice(0, 3) : clean.slice(0, 2);
+    return `${prefix}****${clean.slice(-4)}`;
+  }
 
   private async acquireWebhookSlot(): Promise<void> {
     if (this.activeWebhooks < WebhooksService.MAX_CONCURRENT_WEBHOOKS) {
@@ -251,9 +260,13 @@ export class WebhooksService {
         ...(digits.length >= 10 ? [`+91${digits.slice(-10)}`, digits.slice(-10)] : []),
       ]),
     );
+    const phoneHash = this.pqcColumn?.computePhoneBlindIndex(fromPhone);
     const client = await this.prisma.client.findFirst({
       where: {
-        whatsappNumber: { in: phoneCandidates },
+        OR: [
+          ...(phoneHash ? [{ whatsappNumberHash: phoneHash }] : []),
+          { whatsappNumber: { in: phoneCandidates } },
+        ],
         deletedAt: null,
       },
       select: { id: true, fullName: true, whatsappNumber: true, communicationConsent: true },
@@ -300,7 +313,7 @@ export class WebhooksService {
       (kw) => normalizedText === kw || normalizedText.startsWith(kw + ' '),
     );
     if (matchedOptOut) {
-      this.logger.warn(`🛑 Opt-out keyword "${matchedOptOut}" received from ${fromPhone}`);
+      this.logger.warn(`🛑 Opt-out keyword "${matchedOptOut}" received from ${this.maskPhone(fromPhone)}`);
 
       const result = await this.consentService.handleInboundOptOut({
         clientId: client?.id,
@@ -327,7 +340,7 @@ export class WebhooksService {
         (kw) => normalizedText === kw || normalizedText.startsWith(kw + ' '),
       );
     if (isOptIn) {
-      this.logger.log(`✅ Inbound opt-in keyword "${normalizedText}" received from ${fromPhone}`);
+      this.logger.log(`✅ Inbound opt-in keyword "${normalizedText}" received from ${this.maskPhone(fromPhone)}`);
       if (client) {
         await this.consentService.optIn(
           client.id,
@@ -348,13 +361,13 @@ export class WebhooksService {
 
     if (client?.communicationConsent === ConsentStatus.OPTED_OUT) {
       this.logger.log(
-        `⏭️ Skipping automated LLM reply for OPTED_OUT client ${client.id} (${fromPhone})`,
+        `⏭️ Skipping automated LLM reply for OPTED_OUT client ${client.id} (${this.maskPhone(fromPhone)})`,
       );
       return;
     }
 
     if (rawBody.length > 0) {
-      this.logger.log(`💬 Inbound customer query from ${fromPhone}: "${rawBody}"`);
+      this.logger.log(`💬 Inbound customer query received from ${this.maskPhone(fromPhone)} (len=${rawBody.length})`);
       await this.llmReplyService.processInboundCustomerQuery(fromPhone, rawBody);
     }
   }
@@ -414,7 +427,7 @@ export class WebhooksService {
         });
       }
     } catch (err: any) {
-      this.logger.warn(`Failed to send consent confirmation reply to ${toPhone}: ${err.message}`);
+      this.logger.warn(`Failed to send consent confirmation reply to ${this.maskPhone(toPhone)}: ${err.message}`);
     }
   }
 }

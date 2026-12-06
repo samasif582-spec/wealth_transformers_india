@@ -12,6 +12,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { AuditService } from '../audit/audit.service';
 import { ChatEventsService } from '../clients/chat-events.service';
+import { PqcColumnService } from '../crypto/pqc-column.service';
 import {
   ConsentSource,
   ConsentStatus,
@@ -36,6 +37,7 @@ export class ConsentService {
     private readonly config: ConfigService,
     @Optional() @Inject(forwardRef(() => ChatEventsService)) private readonly chatEvents?: ChatEventsService,
     @Optional() @Inject('QUEUE_CONFIG') private readonly injectedQueueConfig?: any,
+    @Optional() private readonly pqcColumn?: PqcColumnService,
   ) {
     try {
       const conn = this.injectedQueueConfig || getRedisConnection(this.config);
@@ -141,6 +143,13 @@ export class ConsentService {
     return consentRecord;
   }
 
+  private maskPhone(phone: string): string {
+    const clean = phone.trim();
+    if (clean.length <= 4) return '****';
+    const prefix = clean.startsWith('+') ? clean.slice(0, 3) : clean.slice(0, 2);
+    return `${prefix}****${clean.slice(-4)}`;
+  }
+
   /**
    * Inbound keyword auto opt-out handling:
    * 1. Transactional consent append, client sync, recipient suppression.
@@ -163,9 +172,13 @@ export class ConsentService {
           ...(digits.length >= 10 ? [`+91${digits.slice(-10)}`, digits.slice(-10)] : []),
         ]),
       );
+      const phoneHash = this.pqcColumn?.computePhoneBlindIndex(dto.whatsappNumber);
       const client = await this.prisma.client.findFirst({
         where: {
-          whatsappNumber: { in: phoneCandidates },
+          OR: [
+            ...(phoneHash ? [{ whatsappNumberHash: phoneHash }] : []),
+            { whatsappNumber: { in: phoneCandidates } },
+          ],
           deletedAt: null,
         },
         select: { id: true },
@@ -177,7 +190,7 @@ export class ConsentService {
 
     if (!clientId) {
       this.logger.warn(
-        `Inbound opt-out received for unrecognized target: clientId=${dto.clientId}, phone=${dto.whatsappNumber}`,
+        `Inbound opt-out received for unrecognized target: clientId=${dto.clientId}, phone=${dto.whatsappNumber ? this.maskPhone(dto.whatsappNumber) : 'undefined'}`,
       );
       return { success: false };
     }

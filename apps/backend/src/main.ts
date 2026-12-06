@@ -7,6 +7,45 @@ import { json, urlencoded } from 'express';
 import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './common/filters/global-exception.filter';
 
+const VERCEL_PREVIEW_ORIGIN_REGEX = /^https:\/\/[a-z0-9-]+\.vercel\.app$/i;
+
+/**
+ * Pure helper to validate CORS origins against an explicit allowlist,
+ * Vercel preview regex, and (in non-production only) exact localhost / 127.0.0.1 hostnames.
+ */
+export function isAllowedCorsOrigin(
+  origin: string | undefined,
+  allowedOrigins: ReadonlySet<string> | readonly string[],
+  isProd: boolean,
+): boolean {
+  if (!origin) return true;
+
+  const allowedSet = allowedOrigins instanceof Set ? allowedOrigins : new Set(allowedOrigins);
+  if (allowedSet.has(origin)) {
+    return true;
+  }
+
+  if (VERCEL_PREVIEW_ORIGIN_REGEX.test(origin)) {
+    return true;
+  }
+
+  if (!isProd) {
+    try {
+      const { hostname, protocol } = new URL(origin);
+      if (
+        (protocol === 'http:' || protocol === 'https:') &&
+        (hostname === 'localhost' || hostname === '127.0.0.1')
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
 async function bootstrap(): Promise<void> {
   // Raw body needed for HMAC webhook signature verification
   const app = await NestFactory.create(AppModule, {
@@ -38,8 +77,15 @@ async function bootstrap(): Promise<void> {
   }
 
   // ── Body limits ────────────────────────────────────────────────────────────
-  app.use(json({ limit: '50mb' }));
-  app.use(urlencoded({ limit: '50mb', extended: true }));
+  app.use(
+    json({
+      limit: '2mb',
+      verify: (req, _res, buf) => {
+        (req as any).rawBody = buf;
+      },
+    }),
+  );
+  app.use(urlencoded({ limit: '2mb', extended: true }));
 
   // ── Security headers (Helmet) ──────────────────────────────────────────────
   app.use(
@@ -74,20 +120,18 @@ async function bootstrap(): Promise<void> {
 
   // ── CORS ──────────────────────────────────────────────────────────────────
   const frontendUrl = config.get<string>('FRONTEND_URL', 'https://wealthtransformersindia.vercel.app');
+  const isProd = nodeEnv === 'production';
+  const allowedOrigins = new Set([frontendUrl, apiBaseUrl].filter(Boolean));
 
   app.enableCors({
-    origin: (origin, callback) => {
-      if (!origin) return callback(null, true);
-      if (
-        origin.endsWith('.vercel.app') ||
-        origin.includes('localhost') ||
-        origin.includes('127.0.0.1') ||
-        origin === frontendUrl ||
-        origin === apiBaseUrl
-      ) {
+    origin: (
+      origin: string | undefined,
+      callback: (err: Error | null, allow?: boolean) => void,
+    ) => {
+      if (isAllowedCorsOrigin(origin, allowedOrigins, isProd)) {
         return callback(null, true);
       }
-      return callback(null, true);
+      return callback(new Error('Not allowed by CORS'), false);
     },
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -114,6 +158,10 @@ async function bootstrap(): Promise<void> {
   app.enableShutdownHooks();
 
   await app.listen(port, '0.0.0.0');
+  const server = app.getHttpServer();
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 61_000;
   console.warn(`🚀 Backend running on http://localhost:${port}/api/v1`);
   console.warn(`📋 Environment: ${nodeEnv}`);
 }
@@ -122,4 +170,6 @@ process.on('unhandledRejection', (reason: unknown) => {
   console.error('Unhandled Promise Rejection (prevented crash):', reason);
 });
 
-void bootstrap();
+if (process.env.NODE_ENV !== 'test' && !process.env.JEST_WORKER_ID) {
+  void bootstrap();
+}

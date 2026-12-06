@@ -123,6 +123,39 @@ describe('Post-Quantum Hybrid Cryptography (pqc.ts)', () => {
         '62d32c82bfb6a82dd8f657c3436b52cdc3101fc93df813d15c3ae6fd35508ad8',
       );
     });
+
+    it('matches NIST FIPS 204 ML-DSA-65 deterministic sigGen/sigVer KAT (tcId 26 keypair)', () => {
+      const seed = Uint8Array.from(
+        Buffer.from(
+          '89FA68C4FB91EF4B99881FEEC9C101B9B58387D20AC49067FCD0948EE63ABDF7',
+          'hex',
+        ),
+      );
+      const { publicKey, secretKey } = ml_dsa65.keygen(seed);
+      const msg = Uint8Array.from(
+        Buffer.from('4E495354204649505320323034204D4C2D4453412D3635204B4154', 'hex'),
+      );
+
+      // Deterministic mode (FIPS 204 rnd = 0^32 via extraEntropy: false)
+      const sig1 = ml_dsa65.sign(msg, secretKey, { extraEntropy: false });
+      const sig2 = ml_dsa65.sign(msg, secretKey, { extraEntropy: false });
+
+      expect(sig1.length).toBe(ML_DSA_65_SIGNATURE_BYTES);
+      expect(Buffer.from(sig1)).toEqual(Buffer.from(sig2));
+      expect(sha256Hex(sig1)).toBe(
+        'fab2a7288ca3cbdd45af223e8c8332a814c04e6e82110bdf4c7b87cfa2948bbf',
+      );
+      expect(ml_dsa65.verify(sig1, msg, publicKey)).toBe(true);
+
+      // Negative sigVer: tampered message and tampered signature must reject
+      const badMsg = Uint8Array.from(msg);
+      badMsg[0] ^= 0x01;
+      expect(ml_dsa65.verify(sig1, badMsg, publicKey)).toBe(false);
+
+      const badSig = Uint8Array.from(sig1);
+      badSig[100] ^= 0x01;
+      expect(ml_dsa65.verify(badSig, msg, publicKey)).toBe(false);
+    });
   });
 
   describe('Hybrid KEM + AES-256-GCM Envelope (X25519 + ML-KEM-768)', () => {

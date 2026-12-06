@@ -1,5 +1,7 @@
 import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { PqcColumnService } from '../crypto/pqc-column.service';
+import * as crypto from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 
@@ -59,11 +61,25 @@ export class ChatStorageService implements OnModuleInit {
   > | null = null;
   private readonly wamidToClient = new Map<string, string>();
 
-  constructor(@Optional() private readonly prisma?: PrismaService) {
+  constructor(
+    @Optional() private readonly prisma?: PrismaService,
+    @Optional() private readonly pqcColumn?: PqcColumnService,
+  ) {
     this.baseDir =
       process.env.CHAT_STORAGE_DIR ||
       path.resolve(process.cwd(), 'data', 'chats');
     this.mediaDir = path.join(this.baseDir, 'media');
+  }
+
+  private isDiskBackupDisabled(): boolean {
+    return process.env.PQC_DISABLE_DISK_CHAT_BACKUP === 'true';
+  }
+
+  private encryptBodyForRow(body: string, rowId: string): { bodyEnc?: Buffer; bodyKid?: string } {
+    if (!this.pqcColumn?.isEnabled()) return {};
+    const enc = this.pqcColumn.encryptColumn(body, 'chat_messages', rowId);
+    if (!enc) return {};
+    return { bodyEnc: enc.ciphertext, bodyKid: enc.kid };
   }
 
   async onModuleInit() {
@@ -97,15 +113,26 @@ export class ChatStorageService implements OnModuleInit {
 
   private getChatFilePath(clientId: string): string {
     const safeId = clientId.replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!safeId) {
+      throw new Error('Invalid clientId for chat file path');
+    }
     return path.join(this.baseDir, `${safeId}.json`);
   }
 
   private mapDbRow(row: any): StoredChatMessage {
+    let body = row.body || '';
+    if ((!body || body === '[REDACTED]') && row.bodyEnc && this.pqcColumn?.isEnabled()) {
+      try {
+        body = this.pqcColumn.decryptColumn(row.bodyEnc, 'chat_messages', row.id);
+      } catch (err: any) {
+        this.logger.warn(`Failed to decrypt chat message ${row.id}: ${err.message}`);
+      }
+    }
     return {
       id: row.id,
       type: row.type === 'campaign' ? 'campaign' : 'custom',
       direction: row.direction === 'inbound' ? 'inbound' : 'outbound',
-      body: row.body,
+      body,
       mediaUrl: row.mediaUrl || undefined,
       mediaType: row.mediaType || undefined,
       filename: row.filename || undefined,
@@ -151,13 +178,16 @@ export class ChatStorageService implements OnModuleInit {
             await this.prisma.chatMessage
               .createMany({
                 data: chunk.map((m) => {
-                  const validId = UUID_REGEX.test(m.id) ? m.id : undefined;
+                  const id = UUID_REGEX.test(m.id) ? m.id : crypto.randomUUID();
+                  const bodyText = m.body || '';
+                  const encFields = this.encryptBodyForRow(bodyText, id);
                   return {
-                    ...(validId ? { id: validId } : {}),
+                    id,
                     clientId,
                     type: m.type || 'custom',
                     direction: m.direction,
-                    body: m.body || '',
+                    body: bodyText,
+                    ...encFields,
                     mediaUrl: m.mediaUrl || null,
                     mediaType: m.mediaType || null,
                     filename: m.filename || null,
@@ -262,6 +292,7 @@ export class ChatStorageService implements OnModuleInit {
             })
             .catch(() => {});
         }
+        if (this.isDiskBackupDisabled()) return;
         const existing = await this.readDiskMessages(clientId);
         let changed = false;
         const nowIso = now.toISOString();
@@ -350,14 +381,17 @@ export class ChatStorageService implements OnModuleInit {
     return this.withClientLock(clientId, async () => {
       if (this.prisma) {
         try {
-          const validId = UUID_REGEX.test(message.id) ? message.id : undefined;
+          const id = UUID_REGEX.test(message.id) ? message.id : crypto.randomUUID();
+          const bodyText = message.body || '';
+          const encFields = this.encryptBodyForRow(bodyText, id);
           const created = await this.prisma.chatMessage.create({
             data: {
-              ...(validId ? { id: validId } : {}),
+              id,
               clientId,
               type: message.type || 'custom',
               direction: message.direction,
-              body: message.body || '',
+              body: bodyText,
+              ...encFields,
               mediaUrl: message.mediaUrl || null,
               mediaType: message.mediaType || null,
               filename: message.filename || null,
@@ -376,6 +410,10 @@ export class ChatStorageService implements OnModuleInit {
         } catch (err: any) {
           this.logger.warn(`DB appendMessage failed for ${clientId}: ${err.message}`);
         }
+      }
+
+      if (this.isDiskBackupDisabled()) {
+        return;
       }
 
       await this.ensureDirs().catch(() => {});
@@ -417,6 +455,7 @@ export class ChatStorageService implements OnModuleInit {
           }
         }
 
+        if (this.isDiskBackupDisabled()) return updatedRow;
         const existing = await this.readDiskMessages(clientId);
         const idx = existing.findIndex((m) => m.id === messageId);
         if (idx !== -1) {

@@ -14,7 +14,7 @@ export class AnalyticsController {
   @Get('dashboard')
   @Roles(UserRole.Super_Admin, UserRole.Admin)
   async getDashboard(@Query('days') days = '7') {
-    const daysCount = parseInt(days, 10) || 7;
+    const daysCount = Math.min(365, Math.max(1, parseInt(days, 10) || 7));
     const startDate = new Date(Date.now() - (daysCount - 1) * 24 * 60 * 60 * 1000);
     const timeSeries = await this.analyticsService.getTimeSeries(startDate, daysCount);
     return {

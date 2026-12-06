@@ -6,6 +6,7 @@ import { RedisService } from '../redis/redis.service';
 import { MetaMessagesAdapter } from '../templates/meta-messages.adapter';
 import { ChatStorageService } from '../clients/chat-storage.service';
 import { SettingsService } from '../settings/settings.service';
+import { PqcColumnService } from '../crypto/pqc-column.service';
 import {
   AUTO_REPLY_SETTING_KEY,
   AutoReplyConfig,
@@ -36,7 +37,15 @@ export class LlmReplyService {
     private readonly config: ConfigService,
     private readonly chatStorage: ChatStorageService,
     @Optional() private readonly settingsService?: SettingsService,
+    @Optional() private readonly pqcColumn?: PqcColumnService,
   ) {}
+
+  private maskPhone(phone: string): string {
+    const clean = phone.trim();
+    if (clean.length <= 4) return '****';
+    const prefix = clean.startsWith('+') ? clean.slice(0, 3) : clean.slice(0, 2);
+    return `${prefix}****${clean.slice(-4)}`;
+  }
 
   getActiveConfig(): AutoReplyConfig {
     const stored = this.settingsService?.get<AutoReplyConfig>(AUTO_REPLY_SETTING_KEY);
@@ -98,7 +107,8 @@ export class LlmReplyService {
     turnCount: number;
   }> {
     const redisClient = this.redis.getClient();
-    const redisKey = `whatsapp:chat:ctx:${fromPhone}`;
+    const phoneDigest = crypto.createHash('sha256').update(fromPhone.trim()).digest('hex');
+    const redisKey = `whatsapp:chat:ctx:${phoneDigest}`;
 
     // 1. Fetch current conversation context
     let ctx: ChatTurnContext = {
@@ -125,7 +135,7 @@ export class LlmReplyService {
 
     const activeConfig = this.getActiveConfig();
     if (!activeConfig.enabled) {
-      this.logger.log(`Auto-reply is disabled in settings; skipping inbound reply for ${fromPhone}`);
+      this.logger.log(`Auto-reply is disabled in settings; skipping inbound reply for ${this.maskPhone(fromPhone)}`);
       return {
         handled: false,
         escalated: false,
@@ -150,7 +160,7 @@ export class LlmReplyService {
       replyText = activeConfig.escalationMessage;
 
       this.logger.warn(
-        `🚨 Inbound query from ${fromPhone} escalated to authority (Turn: ${ctx.turnCount}, Keyword: ${hasSensitiveKeyword}, Deep: ${exceedsDepthThreshold})`,
+        `🚨 Inbound query from ${this.maskPhone(fromPhone)} escalated to authority (Turn: ${ctx.turnCount}, Keyword: ${hasSensitiveKeyword}, Deep: ${exceedsDepthThreshold})`,
       );
 
       // Audit log entry for compliance tracking
@@ -184,14 +194,21 @@ export class LlmReplyService {
         ...(digits.length >= 10 ? [`+91${digits.slice(-10)}`, digits.slice(-10)] : []),
       ]),
     );
+    const phoneHash = this.pqcColumn?.computePhoneBlindIndex(fromPhone);
     const targetClient = await this.prisma.client.findFirst({
-      where: { whatsappNumber: { in: phoneCandidates }, deletedAt: null },
+      where: {
+        OR: [
+          ...(phoneHash ? [{ whatsappNumberHash: phoneHash }] : []),
+          { whatsappNumber: { in: phoneCandidates } },
+        ],
+        deletedAt: null,
+      },
       select: { id: true, communicationConsent: true },
     });
     if (targetClient) {
       const isSuppressed = await redisClient.get(`consent:suppressed:${targetClient.id}`).catch(() => null);
       if (targetClient.communicationConsent === ConsentStatus.OPTED_OUT || isSuppressed) {
-        this.logger.warn(`Aborting LLM auto-reply for OPTED_OUT client ${targetClient.id} (${fromPhone})`);
+        this.logger.warn(`Aborting LLM auto-reply for OPTED_OUT client ${targetClient.id} (${this.maskPhone(fromPhone)})`);
         return {
           handled: false,
           escalated: false,
@@ -348,9 +365,16 @@ export class LlmReplyService {
     wamid?: string,
   ): Promise<void> {
     try {
-      // Find client by phone if exists
+      // Find client by blind index or phone if exists
+      const phoneHash = this.pqcColumn?.computePhoneBlindIndex(phone);
       const client = await this.prisma.client.findFirst({
-        where: { whatsappNumber: phone },
+        where: {
+          OR: [
+            ...(phoneHash ? [{ whatsappNumberHash: phoneHash }] : []),
+            { whatsappNumber: phone },
+          ],
+          deletedAt: null,
+        },
       });
 
       if (!client) {

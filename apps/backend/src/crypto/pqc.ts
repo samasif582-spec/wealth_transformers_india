@@ -74,6 +74,19 @@ export interface HybridSignature {
   signature: string;
 }
 
+const STRICT_BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
+function decodeStrictBase64(field: unknown, fieldName: string): Buffer {
+  if (
+    typeof field !== 'string' ||
+    field.length % 4 !== 0 ||
+    !STRICT_BASE64_RE.test(field)
+  ) {
+    throw new Error(`Invalid base64 encoding for ${fieldName}`);
+  }
+  return Buffer.from(field, 'base64');
+}
+
 function toBuffer(input: Buffer | Uint8Array | string): Buffer {
   if (Buffer.isBuffer(input)) return input;
   if (typeof input === 'string') return Buffer.from(input, 'utf8');
@@ -275,7 +288,7 @@ export function hybridDecrypt(
   recipientPrivKeys: HybridKemPrivateKeys,
   expectedAad: string,
 ): Buffer {
-  if (!envelope || typeof envelope !== 'object') {
+  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
     throw new Error('Invalid encrypted envelope');
   }
   if (envelope.version !== PQC_ENVELOPE_VERSION) {
@@ -294,11 +307,11 @@ export function hybridDecrypt(
     throw new Error('Invalid ML-KEM-768 secret key length');
   }
 
-  const ephPub = Buffer.from(envelope.x25519EphemeralPub, 'base64');
-  const mlKemCt = Buffer.from(envelope.mlKemCiphertext, 'base64');
-  const iv = Buffer.from(envelope.iv, 'base64');
-  const tag = Buffer.from(envelope.tag, 'base64');
-  const ct = Buffer.from(envelope.ciphertext, 'base64');
+  const ephPub = decodeStrictBase64(envelope.x25519EphemeralPub, 'x25519EphemeralPub');
+  const mlKemCt = decodeStrictBase64(envelope.mlKemCiphertext, 'mlKemCiphertext');
+  const iv = decodeStrictBase64(envelope.iv, 'iv');
+  const tag = decodeStrictBase64(envelope.tag, 'tag');
+  const ct = decodeStrictBase64(envelope.ciphertext, 'ciphertext');
 
   if (ephPub.length !== X25519_RAW_KEY_BYTES) {
     throw new Error('Invalid ephemeral X25519 public key length');
@@ -370,13 +383,13 @@ export function hybridVerify(
   verifyKeys: HybridSigningPublicKeys,
 ): boolean {
   try {
-    if (!hybridSig || typeof hybridSig !== 'object') return false;
+    if (!hybridSig || typeof hybridSig !== 'object' || Array.isArray(hybridSig)) return false;
     if (hybridSig.version !== PQC_ENVELOPE_VERSION) return false;
     if (hybridSig.alg !== HYBRID_SIG_ALGORITHM) return false;
     if (hybridSig.kid !== verifyKeys.kid) return false;
     if (verifyKeys.mlDsaPublicKey.length !== ML_DSA_65_PUBLIC_KEY_BYTES) return false;
 
-    const rawConcat = Buffer.from(hybridSig.signature, 'base64');
+    const rawConcat = decodeStrictBase64(hybridSig.signature, 'signature');
     if (rawConcat.length !== ED25519_SIGNATURE_BYTES + ML_DSA_65_SIGNATURE_BYTES) {
       return false;
     }

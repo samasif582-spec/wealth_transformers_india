@@ -46,6 +46,38 @@ import { ErasureRequestDto } from './dto/erasure-request.dto';
 import { SendCustomMessageDto } from './dto/send-custom-message.dto';
 import { JwtPayload } from '../auth/auth.service';
 
+const ALLOWED_IMPORT_EXTENSIONS = new Set(['.csv', '.xlsx', '.xls']);
+const ALLOWED_CHAT_MEDIA_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+  'text/plain',
+  'audio/mpeg',
+  'audio/ogg',
+  'video/mp4',
+]);
+const BLOCKED_CHAT_MEDIA_EXTENSIONS = new Set([
+  '.html',
+  '.htm',
+  '.svg',
+  '.exe',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.sh',
+  '.bat',
+  '.cmd',
+  '.ps1',
+  '.php',
+  '.jsp',
+  '.asp',
+  '.aspx',
+  '.dll',
+  '.msi',
+]);
+
 @Controller('clients')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class ClientsController {
@@ -80,41 +112,22 @@ export class ClientsController {
   @Public()
   async streamChatEvents(
     @Query('ticket') ticket: string | undefined,
-    @Query('token') token: string | undefined,
-    @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
+    if (!ticket) {
+      throw new UnauthorizedException('SSE ticket is required');
+    }
+    const ticketHash = crypto.createHash('sha256').update(ticket).digest('hex');
+    const raw = await this.redis.getDel(`wt:sse:ticket:${ticketHash}`);
+    if (!raw) {
+      throw new UnauthorizedException('Invalid or expired SSE ticket');
+    }
     let authorizedRole: string | undefined;
-
-    if (ticket) {
-      const ticketHash = crypto.createHash('sha256').update(ticket).digest('hex');
-      const raw = await this.redis.getDel(`wt:sse:ticket:${ticketHash}`);
-      if (!raw) {
-        throw new UnauthorizedException('Invalid or expired SSE ticket');
-      }
-      try {
-        const parsed = JSON.parse(raw) as { userId?: string; role?: string };
-        authorizedRole = parsed.role;
-      } catch {
-        throw new UnauthorizedException('Invalid SSE ticket payload');
-      }
-    } else {
-      const isProd =
-        (this.config?.get<string>('NODE_ENV') ?? process.env.NODE_ENV) === 'production';
-      if (isProd) {
-        throw new UnauthorizedException('SSE ticket is required');
-      }
-      const authHeader = req?.headers?.authorization;
-      const legacyToken =
-        token?.trim() ||
-        (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
-          ? authHeader.slice(7).trim()
-          : '');
-      if (!legacyToken) {
-        throw new UnauthorizedException('SSE ticket or token is required');
-      }
-      const payload = this.verifyLegacyRs256Token(legacyToken);
-      authorizedRole = payload.role;
+    try {
+      const parsed = JSON.parse(raw) as { userId?: string; role?: string };
+      authorizedRole = parsed.role;
+    } catch {
+      throw new UnauthorizedException('Invalid SSE ticket payload');
     }
 
     if (
@@ -128,36 +141,6 @@ export class ClientsController {
     res.setHeader('X-Accel-Buffering', 'no');
     res.setHeader('Connection', 'keep-alive');
     return this.chatEvents.stream();
-  }
-
-  private verifyLegacyRs256Token(token: string): JwtPayload {
-    const parts = token.split('.');
-    if (parts.length !== 3) {
-      throw new UnauthorizedException('Invalid SSE token');
-    }
-    const [headerB64, payloadB64, sigB64] = parts;
-    const pubKeyRaw =
-      this.config?.get<string>('JWT_PUBLIC_KEY', '') ?? process.env.JWT_PUBLIC_KEY ?? '';
-    if (!pubKeyRaw) {
-      throw new UnauthorizedException('SSE token verification unavailable');
-    }
-    const publicKeyPem = Buffer.from(pubKeyRaw, 'base64').toString('utf-8');
-    const valid = crypto.verify(
-      'RSA-SHA256',
-      Buffer.from(`${headerB64}.${payloadB64}`),
-      publicKeyPem,
-      Buffer.from(sigB64, 'base64url'),
-    );
-    if (!valid) {
-      throw new UnauthorizedException('Invalid SSE token signature');
-    }
-    const payload = JSON.parse(
-      Buffer.from(payloadB64, 'base64url').toString('utf-8'),
-    ) as JwtPayload;
-    if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
-      throw new UnauthorizedException('Expired SSE token');
-    }
-    return payload;
   }
 
   @Get()
@@ -183,7 +166,22 @@ export class ClientsController {
 
   @Post('import')
   @Roles(UserRole.Super_Admin, UserRole.Admin)
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 10 * 1024 * 1024 },
+      fileFilter: (
+        _req: any,
+        file: { originalname?: string },
+        cb: (err: Error | null, accept: boolean) => void,
+      ) => {
+        const ext = path.extname(file?.originalname || '').toLowerCase();
+        if (!ALLOWED_IMPORT_EXTENSIONS.has(ext)) {
+          return cb(new BadRequestException('Only .csv, .xlsx, and .xls files are allowed'), false);
+        }
+        cb(null, true);
+      },
+    }),
+  )
   @HttpCode(HttpStatus.OK)
   importClients(
     @UploadedFile() file: { buffer?: Buffer; path?: string; originalname?: string },
@@ -328,7 +326,11 @@ export class ClientsController {
   @Roles(UserRole.Super_Admin, UserRole.Admin)
   @HttpCode(HttpStatus.OK)
   bulkDelete(@Body() body: { ids: string[] }) {
-    return this.clientsService.bulkDelete(body?.ids || []);
+    const ids = body?.ids;
+    if (!Array.isArray(ids) || ids.length < 1 || ids.length > 500) {
+      throw new BadRequestException('ids must be an array of between 1 and 500 client IDs');
+    }
+    return this.clientsService.bulkDelete(ids);
   }
 
   @Post('chat-media')
@@ -336,6 +338,21 @@ export class ClientsController {
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: 16 * 1024 * 1024 },
+      fileFilter: (
+        _req: any,
+        file: { originalname?: string; mimetype?: string },
+        cb: (err: Error | null, accept: boolean) => void,
+      ) => {
+        const ext = path.extname(file?.originalname || '').toLowerCase();
+        const mime = (file?.mimetype || '').toLowerCase();
+        if (BLOCKED_CHAT_MEDIA_EXTENSIONS.has(ext) || !ALLOWED_CHAT_MEDIA_MIMES.has(mime)) {
+          return cb(
+            new BadRequestException(`Unsupported or blocked media type: ${mime || ext}`),
+            false,
+          );
+        }
+        cb(null, true);
+      },
       storage: diskStorage({
         destination: (_req: any, _file: any, cb: (err: Error | null, dest: string) => void) => {
           const mediaDir = path.join(
@@ -372,10 +389,19 @@ export class ClientsController {
   }
 
   @Get('chat-media/:filename')
-  @Public()
+  @Roles(UserRole.Super_Admin, UserRole.Admin)
   serveChatMedia(@Param('filename') filename: string, @Res() res: Response) {
+    if (
+      !filename ||
+      filename.includes('\0') ||
+      filename === '.' ||
+      filename === '..' ||
+      filename !== path.basename(filename)
+    ) {
+      throw new BadRequestException('Invalid media filename');
+    }
     const safeName = path.basename(filename);
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     return res.sendFile(safeName, {
       root: this.chatStorage.getMediaDir(),

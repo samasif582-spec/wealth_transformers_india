@@ -10,8 +10,11 @@ import {
   HttpCode,
   HttpStatus,
   ParseUUIDPipe,
+  UseGuards,
 } from '@nestjs/common';
 import { Roles } from '../common/decorators/roles.decorator';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { UserRole } from '@prisma/client';
 import { UsersService, PaginatedUsersResponse } from './users.service';
@@ -22,6 +25,7 @@ import { UpdateRoleDto } from './dto/update-role.dto';
 import { UserFilterDto } from './dto/user-filter.dto';
 import { JwtPayload } from '../auth/auth.service';
 
+@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('users')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
@@ -99,7 +103,7 @@ export class UsersController {
   }
 
   @Patch(':id/role')
-  @Roles(UserRole.Super_Admin, UserRole.Admin)
+  @Roles(UserRole.Super_Admin)
   @HttpCode(HttpStatus.OK)
   async updateRole(
     @Param('id', ParseUUIDPipe) id: string,

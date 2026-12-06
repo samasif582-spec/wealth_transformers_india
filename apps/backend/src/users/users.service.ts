@@ -123,6 +123,14 @@ export class UsersService implements OnModuleInit {
     actorId?: string,
     actorRole?: UserRole,
   ): Promise<SanitizedUser> {
+    if (
+      dto.role === UserRole.Super_Admin &&
+      actorRole &&
+      actorRole !== UserRole.Super_Admin
+    ) {
+      throw new ForbiddenException('Only Super_Admin can create Super_Admin accounts');
+    }
+
     const email = dto.email.toLowerCase().trim();
     const existing = await this.prisma.user.findFirst({
       where: { email },
@@ -238,6 +246,14 @@ export class UsersService implements OnModuleInit {
       throw new NotFoundException(`User with ID ${id} not found`);
     }
 
+    if (
+      user.role === UserRole.Super_Admin &&
+      actorRole &&
+      actorRole !== UserRole.Super_Admin
+    ) {
+      throw new ForbiddenException('Only Super_Admin can modify Super_Admin accounts');
+    }
+
     if (dto.email && dto.email.toLowerCase().trim() !== user.email) {
       const email = dto.email.toLowerCase().trim();
       const existing = await this.prisma.user.findFirst({
@@ -294,6 +310,14 @@ export class UsersService implements OnModuleInit {
 
     if (!user) {
       throw new NotFoundException(`User with ID ${id} not found`);
+    }
+
+    if (
+      user.role === UserRole.Super_Admin &&
+      actorRole &&
+      actorRole !== UserRole.Super_Admin
+    ) {
+      throw new ForbiddenException('Only Super_Admin can delete Super_Admin accounts');
     }
 
     const deleted = await this.prisma.user.update({
@@ -397,6 +421,10 @@ export class UsersService implements OnModuleInit {
 
     if (!user) {
       throw new NotFoundException(`User with ID ${id} not found`);
+    }
+
+    if (actorRole && actorRole !== UserRole.Super_Admin) {
+      throw new ForbiddenException('Only Super_Admin can change user roles');
     }
 
     if (id === actorId && newRole !== user.role) {

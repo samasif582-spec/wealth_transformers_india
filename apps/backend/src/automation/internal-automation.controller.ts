@@ -111,6 +111,9 @@ export class InternalAutomationController {
   @Get('automation/birthday-clients')
   async getBirthdayClients(@Query('date') date?: string) {
     const targetDate = date || getISTDateMMDD();
+    if (!/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(targetDate)) {
+      throw new BadRequestException('Invalid date format: expected MM-DD');
+    }
     const [monthStr, dayStr] = targetDate.split('-');
     const month = parseInt(monthStr, 10);
     const day = parseInt(dayStr, 10);

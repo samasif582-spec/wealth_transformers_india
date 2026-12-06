@@ -94,23 +94,23 @@ export class AuthService {
 
     if (this.hybridJwt?.isEnabled()) {
       const accessToken = this.hybridJwt.sign(
-        { sub: userId, role, jti: accessJti },
+        { sub: userId, role, jti: accessJti, use: 'access' } as any,
         accessTtl,
       );
       const refreshToken = this.hybridJwt.sign(
-        { sub: userId, role, jti: refreshJti },
+        { sub: userId, role, jti: refreshJti, use: 'refresh' } as any,
         refreshTtl,
       );
       return { accessToken, refreshToken, expiresIn: accessTtl };
     }
 
     const accessToken = this.jwtService.sign(
-      { sub: userId, role, jti: accessJti },
+      { sub: userId, role, jti: accessJti, use: 'access' },
       { expiresIn: accessTtl },
     );
 
     const refreshToken = this.jwtService.sign(
-      { sub: userId, role, jti: refreshJti },
+      { sub: userId, role, jti: refreshJti, use: 'refresh' },
       { expiresIn: refreshTtl },
     );
 
@@ -118,10 +118,21 @@ export class AuthService {
   }
 
   verifyToken(token: string): JwtPayload {
+    if (!token || token.length > 16384) {
+      throw new UnauthorizedException('Token missing or exceeds maximum allowed size');
+    }
+    const dualVerify =
+      (this.config.get<string>('PQC_HYBRID_JWT_DUAL_VERIFY') ??
+        process.env['PQC_HYBRID_JWT_DUAL_VERIFY'] ??
+        'true') !== 'false';
+
     if (this.hybridJwt?.isHybridToken(token)) {
       return this.hybridJwt.verify(token);
     }
-    return this.jwtService.verify<JwtPayload>(token);
+    if (this.hybridJwt?.isEnabled() && !dualVerify) {
+      throw new UnauthorizedException('Classical RS256 tokens rejected when PQC dual-verify is disabled');
+    }
+    return this.jwtService.verify<JwtPayload>(token, { algorithms: ['RS256'] });
   }
 
   async login(loginDto: LoginDto, ipAddress?: string): Promise<LoginResponse> {
@@ -319,6 +330,10 @@ export class AuthService {
       payload = this.verifyToken(refreshTokenStr);
     } catch {
       throw new UnauthorizedException('Invalid or expired refresh token');
+    }
+
+    if ((payload as any).use === 'access') {
+      throw new UnauthorizedException('Access token cannot be used as a refresh token');
     }
 
     // Check if refresh token's JTI is in Redis denylist

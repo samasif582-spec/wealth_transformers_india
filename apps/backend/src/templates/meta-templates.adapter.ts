@@ -22,7 +22,15 @@ export class MetaTemplatesAdapter {
   constructor(private readonly config: ConfigService) {}
 
   public get baseGraphUrl(): string {
-    return this.config.get<string>('META_BASE_GRAPH_URL') || process.env['META_BASE_GRAPH_URL'] || 'https://graph.facebook.com';
+    if (this.dispatchMode === 'virtualized') {
+      const waSim = this.config.get<string>('WA_SIM_URL') || process.env['WA_SIM_URL'];
+      if (waSim) return waSim.replace(/\/+$/, '');
+    }
+    const url =
+      this.config.get<string>('META_BASE_GRAPH_URL') ||
+      process.env['META_BASE_GRAPH_URL'] ||
+      'https://graph.facebook.com';
+    return url.replace(/\/+$/, '');
   }
 
   public get graphApiVersion(): string {
@@ -36,7 +44,11 @@ export class MetaTemplatesAdapter {
   }
 
   private get metaToken(): string {
-    return this.config.get<string>('META_ACCESS_TOKEN') || process.env['META_ACCESS_TOKEN'] || '';
+    const token = (this.config.get<string>('META_ACCESS_TOKEN') || process.env['META_ACCESS_TOKEN'] || '').trim();
+    if (this.dispatchMode === 'virtualized' && (!token || token.startsWith('dev_'))) {
+      return (this.config.get<string>('WA_SIM_API_KEY') || process.env['WA_SIM_API_KEY'] || token).trim();
+    }
+    return token;
   }
 
   private get wabaId(): string {
@@ -113,6 +125,7 @@ export class MetaTemplatesAdapter {
           method: 'POST',
           headers: this.buildHeaders(),
           body: JSON.stringify(templatePayload),
+          signal: AbortSignal.timeout(8000),
         },
       );
 
@@ -160,7 +173,7 @@ export class MetaTemplatesAdapter {
 
     const response = await fetch(
       `${this.baseGraphUrl}/${this.graphApiVersion}/templates/${metaTemplateId}?fields=status,quality_score,rejected_reason`,
-      { headers: this.buildHeaders() },
+      { headers: this.buildHeaders(), signal: AbortSignal.timeout(8000) },
     );
 
     if (!response.ok) {
@@ -205,7 +218,7 @@ export class MetaTemplatesAdapter {
 
     const response = await fetch(
       `${this.baseGraphUrl}/${this.graphApiVersion}/templates/${metaTemplateId}?fields=quality_score`,
-      { headers: this.buildHeaders() },
+      { headers: this.buildHeaders(), signal: AbortSignal.timeout(8000) },
     );
 
     if (!response.ok) {
@@ -245,7 +258,7 @@ export class MetaTemplatesAdapter {
     try {
       const response = await fetch(
         `${this.baseGraphUrl}/${this.graphApiVersion}/${this.wabaId}/message_templates?limit=100`,
-        { headers: this.buildHeaders() },
+        { headers: this.buildHeaders(), signal: AbortSignal.timeout(8000) },
       );
       if (response.ok) {
         const data = (await response.json()) as any;

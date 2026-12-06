@@ -29,14 +29,14 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
   private extractToken(context: ExecutionContext): string | null {
     const req = context.switchToHttp().getRequest<{
       headers?: { authorization?: string };
-      query?: { token?: string };
     }>();
     const authHeader = req?.headers?.authorization;
     if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
-      return authHeader.slice(7).trim();
-    }
-    if (typeof req?.query?.token === 'string' && req.query.token.trim()) {
-      return req.query.token.trim();
+      const token = authHeader.slice(7).trim();
+      if (token.length > 16384) {
+        throw new UnauthorizedException('Bearer token exceeds maximum allowed size');
+      }
+      return token;
     }
     return null;
   }
@@ -52,9 +52,15 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
     }
 
     const rawToken = this.extractToken(context);
+    const dualVerify =
+      (process.env['PQC_HYBRID_JWT_DUAL_VERIFY'] ?? 'true') !== 'false';
+
     if (rawToken && this.hybridJwt?.isHybridToken(rawToken)) {
       try {
         const verified = this.hybridJwt.verify(rawToken);
+        if ((verified as any).use === 'refresh') {
+          throw new UnauthorizedException('Refresh token cannot be used as access token');
+        }
         const req = context.switchToHttp().getRequest<{ user?: JwtPayload }>();
         req.user = {
           sub: verified.sub,
@@ -67,6 +73,9 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
         throw new UnauthorizedException('Invalid or expired hybrid token');
       }
     } else {
+      if (this.hybridJwt?.isEnabled() && !dualVerify) {
+        throw new UnauthorizedException('Classical RS256 tokens rejected when PQC dual-verify is disabled');
+      }
       let result = super.canActivate(context);
       if (result instanceof Observable) {
         result = await firstValueFrom(result);
@@ -76,6 +85,11 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
 
       if (!result) {
         return false;
+      }
+
+      const req = context.switchToHttp().getRequest<{ user?: any }>();
+      if (req?.user?.use === 'refresh') {
+        throw new UnauthorizedException('Refresh token cannot be used as access token');
       }
     }
 

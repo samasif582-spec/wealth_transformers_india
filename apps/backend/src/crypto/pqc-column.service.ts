@@ -21,6 +21,15 @@ interface SerializedKemKeyEntry {
   mlKemSecretKey: string;
 }
 
+function safeJsonParse<T = unknown>(raw: string): T {
+  return JSON.parse(raw, (key, value) => {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      return undefined;
+    }
+    return value;
+  }) as T;
+}
+
 /**
  * Column-level Hybrid PQC Envelope Encryption & Blind-Index Service.
  *
@@ -117,13 +126,30 @@ export class PqcColumnService {
       ''
     ).trim();
     if (prevJson) {
-      const entries = JSON.parse(prevJson) as SerializedKemKeyEntry[];
+      const entries = safeJsonParse<SerializedKemKeyEntry[]>(prevJson);
+      if (!Array.isArray(entries)) {
+        throw new Error('PQC_KEM_KEYS_PREV_JSON must be a JSON array (fail-closed)');
+      }
       for (const entry of entries) {
         if (!entry?.kid) continue;
+        const x25519PrivateKey = Uint8Array.from(
+          Buffer.from(entry.x25519PrivateKey || '', 'base64'),
+        );
+        const mlKemSecretKey = Uint8Array.from(
+          Buffer.from(entry.mlKemSecretKey || '', 'base64'),
+        );
+        if (
+          x25519PrivateKey.length !== X25519_RAW_KEY_BYTES ||
+          mlKemSecretKey.length !== ML_KEM_768_SECRET_KEY_BYTES
+        ) {
+          throw new Error(
+            `Invalid rotated KEM key lengths for kid "${entry.kid}" in PQC_KEM_KEYS_PREV_JSON (fail-closed)`,
+          );
+        }
         this.privateKeyRing.set(entry.kid, {
           kid: entry.kid,
-          x25519PrivateKey: Uint8Array.from(Buffer.from(entry.x25519PrivateKey, 'base64')),
-          mlKemSecretKey: Uint8Array.from(Buffer.from(entry.mlKemSecretKey, 'base64')),
+          x25519PrivateKey,
+          mlKemSecretKey,
         });
       }
     }
@@ -173,14 +199,35 @@ export class PqcColumnService {
     return this.computeBlindIndex(normalized);
   }
 
-  encryptColumn(plaintext: string, table: string, rowId: string): { ciphertext: Buffer; kid: string } | null {
+  private buildColumnAad(table: string, rowId: string, column?: string): string {
+    if (!table || table.includes(':')) {
+      throw new Error('Invalid AAD table component');
+    }
+    if (!rowId || rowId.includes(':')) {
+      throw new Error('Invalid AAD rowId component');
+    }
+    if (column !== undefined) {
+      if (!column || column.includes(':')) {
+        throw new Error('Invalid AAD column component');
+      }
+      return `${table}:${column}:${rowId}`;
+    }
+    return `${table}:${rowId}`;
+  }
+
+  encryptColumn(
+    plaintext: string,
+    table: string,
+    rowId: string,
+    column?: string,
+  ): { ciphertext: Buffer; kid: string } | null {
     if (!this.activePubKeys) {
       if (this.enabled) {
         throw new Error('PQC KEM public keys missing (fail-closed)');
       }
       return null;
     }
-    const aad = `${table}:${rowId}`;
+    const aad = this.buildColumnAad(table, rowId, column);
     const envelope = hybridEncapsulate(this.activePubKeys, plaintext, aad);
     return {
       ciphertext: Buffer.from(JSON.stringify(envelope), 'utf8'),
@@ -188,14 +235,22 @@ export class PqcColumnService {
     };
   }
 
-  decryptColumn(ciphertextBytes: Buffer | Uint8Array, table: string, rowId: string): string {
+  decryptColumn(
+    ciphertextBytes: Buffer | Uint8Array,
+    table: string,
+    rowId: string,
+    column?: string,
+  ): string {
     const rawJson = Buffer.from(ciphertextBytes).toString('utf8');
-    const envelope = JSON.parse(rawJson) as HybridEncryptedEnvelope;
+    const envelope = safeJsonParse<HybridEncryptedEnvelope>(rawJson);
+    if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
+      throw new Error('Invalid encrypted envelope');
+    }
     const privKeys = this.privateKeyRing.get(envelope.kid);
     if (!privKeys) {
       throw new Error(`No KEM private key loaded for kid "${envelope.kid}" (fail-closed)`);
     }
-    const aad = `${table}:${rowId}`;
+    const aad = this.buildColumnAad(table, rowId, column);
     return hybridDecrypt(envelope, privKeys, aad).toString('utf8');
   }
 }

@@ -11,6 +11,7 @@ import JSZip from 'jszip';
 import { CampaignStatus, CampaignType, ConsentStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ChatStorageService } from '../clients/chat-storage.service';
+import { PqcColumnService } from '../crypto/pqc-column.service';
 import { getISTDateMMDD, getISTYear } from '../common/utils/ist-date.util';
 import {
   buildCampaignExcelWorkbook,
@@ -18,6 +19,11 @@ import {
   CampaignExportData,
   resolveTemplateHeaderImage,
 } from './campaign-export-formatter';
+
+export const MAX_ARCHIVE_JOBS = 10;
+export const MAX_ARCHIVE_BATCH_IDS = 10;
+const ARCHIVE_UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export type CampaignJobType = 'EXPORT' | 'DELETE' | 'BACKUP_DELETE';
 export type CampaignJobStatus = 'RUNNING' | 'COMPLETED' | 'FAILED';
@@ -46,7 +52,29 @@ export class CampaignArchiveService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly chatStorage?: ChatStorageService,
+    @Optional() private readonly pqcColumn?: PqcColumnService,
   ) {}
+
+  private resolveClientPhone(
+    client?: {
+      id?: string;
+      whatsappNumber?: string | null;
+      whatsappNumberEnc?: Buffer | Uint8Array | null;
+    } | null,
+  ): string {
+    if (!client) return '';
+    if (client.whatsappNumber && client.whatsappNumber !== '[REDACTED]') {
+      return client.whatsappNumber;
+    }
+    if (client.whatsappNumberEnc && client.id && this.pqcColumn?.isEnabled()) {
+      try {
+        return this.pqcColumn.decryptColumn(client.whatsappNumberEnc, 'clients', client.id);
+      } catch (err: any) {
+        this.logger.warn(`Failed to decrypt phone for client ${client.id}: ${err.message}`);
+      }
+    }
+    return client.whatsappNumber || '';
+  }
 
   private cleanupExpiredJobs() {
     const now = Date.now();
@@ -56,6 +84,31 @@ export class CampaignArchiveService {
         this.jobs.delete(id);
       }
     }
+  }
+
+  private ensureJobCapacity() {
+    this.cleanupExpiredJobs();
+    if (this.jobs.size < MAX_ARCHIVE_JOBS) {
+      return;
+    }
+
+    let oldestFinishedId: string | null = null;
+    let oldestCreatedAt = Infinity;
+    for (const [id, job] of this.jobs.entries()) {
+      if (job.status !== 'RUNNING' && job.createdAt < oldestCreatedAt) {
+        oldestCreatedAt = job.createdAt;
+        oldestFinishedId = id;
+      }
+    }
+
+    if (oldestFinishedId) {
+      this.jobs.delete(oldestFinishedId);
+      return;
+    }
+
+    throw new BadRequestException(
+      `Maximum concurrent archive jobs (${MAX_ARCHIVE_JOBS}) reached. Please wait for an active job to complete.`,
+    );
   }
 
   private sanitizeFolderName(name: string, id: string): string {
@@ -70,6 +123,14 @@ export class CampaignArchiveService {
   private async validateCampaignIds(ids: string[], checkActiveForDelete: boolean) {
     if (!Array.isArray(ids) || ids.length === 0) {
       throw new BadRequestException('Select at least one campaign');
+    }
+    if (ids.length > MAX_ARCHIVE_BATCH_IDS) {
+      throw new BadRequestException(
+        `Cannot process more than ${MAX_ARCHIVE_BATCH_IDS} campaigns at once`,
+      );
+    }
+    if (ids.some((id) => typeof id !== 'string' || !ARCHIVE_UUID_REGEX.test(id))) {
+      throw new BadRequestException('All campaign IDs must be valid UUIDs');
     }
     const campaigns = await this.prisma.campaign.findMany({
       where: { id: { in: ids } },
@@ -98,7 +159,7 @@ export class CampaignArchiveService {
   }
 
   async startExportJob(ids: string[]) {
-    this.cleanupExpiredJobs();
+    this.ensureJobCapacity();
     const campaigns = await this.validateCampaignIds(ids, false);
     const jobId = crypto.randomUUID();
     const dateTag = new Date().toISOString().slice(0, 10);
@@ -126,7 +187,7 @@ export class CampaignArchiveService {
   }
 
   async startDeleteJob(ids: string[]) {
-    this.cleanupExpiredJobs();
+    this.ensureJobCapacity();
     const campaigns = await this.validateCampaignIds(ids, true);
     const jobId = crypto.randomUUID();
 
@@ -153,7 +214,7 @@ export class CampaignArchiveService {
   }
 
   async startBackupAndDeleteJob(ids: string[]) {
-    this.cleanupExpiredJobs();
+    this.ensureJobCapacity();
     const campaigns = await this.validateCampaignIds(ids, true);
     const jobId = crypto.randomUUID();
     const dateTag = new Date().toISOString().slice(0, 10);
@@ -211,7 +272,14 @@ export class CampaignArchiveService {
             messageLogs: {
               include: {
                 client: {
-                  select: { fullName: true, whatsappNumber: true, categoryTier: true },
+                  select: {
+                    id: true,
+                    fullName: true,
+                    whatsappNumber: true,
+                    whatsappNumberEnc: true,
+                    piiKid: true,
+                    categoryTier: true,
+                  },
                 },
               },
               orderBy: { dispatchedAt: 'asc' },
@@ -219,7 +287,14 @@ export class CampaignArchiveService {
             recipients: {
               include: {
                 client: {
-                  select: { fullName: true, whatsappNumber: true, categoryTier: true },
+                  select: {
+                    id: true,
+                    fullName: true,
+                    whatsappNumber: true,
+                    whatsappNumberEnc: true,
+                    piiKid: true,
+                    categoryTier: true,
+                  },
                 },
               },
             },
@@ -284,7 +359,7 @@ export class CampaignArchiveService {
         let logRows = campaign.messageLogs.map((l) => ({
           messageLogId: l.id,
           clientName: l.client?.fullName || '',
-          whatsappNumber: l.client?.whatsappNumber || '',
+          whatsappNumber: this.resolveClientPhone(l.client),
           tier: l.client?.categoryTier || '',
           deliveryStatus: String(l.deliveryStatus),
           metaMessageId: l.metaMessageId || '',
@@ -327,7 +402,14 @@ export class CampaignArchiveService {
             }
             fallbackClients = await this.prisma.client.findMany({
               where: whereClause,
-              select: { fullName: true, whatsappNumber: true, categoryTier: true },
+              select: {
+                id: true,
+                fullName: true,
+                whatsappNumber: true,
+                whatsappNumberEnc: true,
+                piiKid: true,
+                categoryTier: true,
+              },
               take: 5000,
             });
           }
@@ -335,7 +417,7 @@ export class CampaignArchiveService {
           logRows = fallbackClients.map((c, idx) => ({
             messageLogId: `PENDING_${idx + 1}`,
             clientName: c.fullName || '',
-            whatsappNumber: c.whatsappNumber || '',
+            whatsappNumber: this.resolveClientPhone(c),
             tier: c.categoryTier || '',
             deliveryStatus: 'NOT_DISPATCHED',
             metaMessageId: '',

@@ -36,6 +36,7 @@ import { UpdateClientDto } from './dto/update-client.dto';
 import { QueryClientsDto } from './dto/query-clients.dto';
 import { ErasureRequestDto } from './dto/erasure-request.dto';
 import { ChatStorageService, StoredChatMessage } from './chat-storage.service';
+import { PqcColumnService } from '../crypto/pqc-column.service';
 import * as crypto from 'crypto';
 
 export interface PaginatedClientsResponse {
@@ -68,6 +69,7 @@ export class ClientsService implements OnModuleInit {
     @Optional() private readonly chatEvents?: ChatEventsService,
     @Optional() @Inject(forwardRef(() => ConsentService)) private readonly consentService?: ConsentService,
     @Optional() @Inject('QUEUE_CONFIG') private readonly injectedQueueConfig?: any,
+    @Optional() private readonly pqcColumn?: PqcColumnService,
   ) {
     try {
       const conn = this.injectedQueueConfig || getRedisConnection(this.config);
@@ -237,11 +239,23 @@ export class ClientsService implements OnModuleInit {
     if (q && q.trim().length > 0) {
       const searchTerm = q.trim();
       const numericSearch = searchTerm.replace(/[\s\-\(\)]/g, '').replace(/^0+(?=\d{10}$)/, '');
-      where.OR = [
+      const orClauses: Prisma.ClientWhereInput[] = [
         { fullName: { contains: searchTerm, mode: 'insensitive' } },
         { whatsappNumber: { contains: numericSearch || searchTerm } },
         { email: { contains: searchTerm, mode: 'insensitive' } },
       ];
+      if (this.pqcColumn?.isEnabled()) {
+        const digitsOnly = searchTerm.replace(/\D/g, '');
+        if (digitsOnly.length >= 7) {
+          const phoneHash = this.pqcColumn.computePhoneBlindIndex(searchTerm);
+          if (phoneHash) orClauses.push({ whatsappNumberHash: phoneHash });
+        }
+        if (searchTerm.includes('@')) {
+          const emailHash = this.pqcColumn.computeBlindIndex(searchTerm);
+          if (emailHash) orClauses.push({ emailHash });
+        }
+      }
+      where.OR = orClauses;
     }
 
     if (dob_month) {
@@ -270,7 +284,7 @@ export class ClientsService implements OnModuleInit {
     const totalPages = Math.ceil(total / limit) || 1;
 
     return {
-      data,
+      data: data.map((c) => this.decryptClientPii(c)),
       total,
       page,
       totalPages,
@@ -281,6 +295,36 @@ export class ClientsService implements OnModuleInit {
         pages: totalPages,
       },
     };
+  }
+
+  private decryptClientPii<T extends Record<string, any>>(client: T): T {
+    if (!client || !this.pqcColumn?.isEnabled()) return client;
+    const copy: Record<string, any> = { ...client };
+    try {
+      if (
+        (!copy.whatsappNumber || copy.whatsappNumber === '[REDACTED]') &&
+        copy.whatsappNumberEnc
+      ) {
+        copy.whatsappNumber = this.pqcColumn.decryptColumn(
+          copy.whatsappNumberEnc,
+          'clients',
+          copy.id,
+        );
+      }
+      if ((!copy.email || copy.email === '[REDACTED]') && copy.emailEnc) {
+        copy.email = this.pqcColumn.decryptColumn(copy.emailEnc, 'clients', copy.id);
+      }
+      if (!copy.dateOfBirth && copy.dateOfBirthEnc) {
+        const dobStr = this.pqcColumn.decryptColumn(copy.dateOfBirthEnc, 'clients', copy.id);
+        const parsedDob = new Date(dobStr);
+        if (!isNaN(parsedDob.getTime())) {
+          copy.dateOfBirth = parsedDob;
+        }
+      }
+    } catch (err: any) {
+      this.logger.warn(`Failed to decrypt PII for client ${copy.id}: ${err.message}`);
+    }
+    return copy as T;
   }
 
   async findOne(id: string): Promise<Client> {
@@ -299,7 +343,7 @@ export class ClientsService implements OnModuleInit {
       throw new NotFoundException(`Client ${id} not found`);
     }
 
-    return client;
+    return this.decryptClientPii(client);
   }
 
   async create(dto: CreateClientDto, actorUserId?: string): Promise<Client> {
@@ -313,25 +357,56 @@ export class ClientsService implements OnModuleInit {
     }
 
     const normalizedPhone = phoneResult.e164;
+    const phoneHash = this.pqcColumn?.computePhoneBlindIndex(normalizedPhone) ?? undefined;
+    const emailValue = dto.email || null;
+    const emailHash = emailValue ? (this.pqcColumn?.computeBlindIndex(emailValue) ?? undefined) : undefined;
 
     const existing = await this.prisma.client.findFirst({
-      where: { whatsappNumber: normalizedPhone },
+      where: {
+        OR: [
+          { whatsappNumber: normalizedPhone },
+          ...(phoneHash ? [{ whatsappNumberHash: phoneHash }] : []),
+        ],
+      },
     });
     if (existing) {
       throw new ConflictException(`Phone ${normalizedPhone} already registered`);
     }
 
+    const id = crypto.randomUUID();
+    const dobDate = dto.dateOfBirth ? new Date(dto.dateOfBirth) : undefined;
+    const pqcEnabled = Boolean(this.pqcColumn?.isEnabled());
+    const pqcFields: Record<string, any> = {
+      ...(phoneHash !== undefined ? { whatsappNumberHash: phoneHash } : {}),
+      ...(emailHash !== undefined ? { emailHash } : {}),
+    };
+    if (pqcEnabled && this.pqcColumn) {
+      const phoneEnc = this.pqcColumn.encryptColumn(normalizedPhone, 'clients', id);
+      if (phoneEnc) pqcFields.whatsappNumberEnc = phoneEnc.ciphertext;
+      if (emailValue) {
+        const emailEnc = this.pqcColumn.encryptColumn(emailValue, 'clients', id);
+        if (emailEnc) pqcFields.emailEnc = emailEnc.ciphertext;
+      }
+      if (dobDate) {
+        const dobEnc = this.pqcColumn.encryptColumn(dobDate.toISOString(), 'clients', id);
+        if (dobEnc) pqcFields.dateOfBirthEnc = dobEnc.ciphertext;
+      }
+      pqcFields.piiKid = this.pqcColumn.getActiveKid();
+    }
+
     const client = await this.prisma.$transaction(async (tx) => {
       const created = await tx.client.create({
         data: {
+          id,
           fullName: dto.fullName || dto.name || '',
           whatsappNumber: normalizedPhone,
-          email: dto.email || null,
+          email: emailValue,
           categoryTier: dto.categoryTier || dto.category || CategoryTier.RETAIL,
           preferredLanguage: dto.preferredLanguage || dto.language || 'en',
           communicationConsent: dto.communicationConsent || ConsentStatus.PENDING,
           accountStatus: dto.accountStatus || AccountStatus.ACTIVE,
-          dateOfBirth: dto.dateOfBirth ? new Date(dto.dateOfBirth) : undefined,
+          dateOfBirth: dobDate,
+          ...pqcFields,
           tags: dto.tags && dto.tags.length > 0
             ? {
                 create: dto.tags.map((tag) => ({ tag })),
@@ -380,6 +455,16 @@ export class ClientsService implements OnModuleInit {
     }
     if (dto.email !== undefined) {
       updateData.email = dto.email;
+      const emailHash = dto.email ? (this.pqcColumn?.computeBlindIndex(dto.email) ?? null) : null;
+      if (this.pqcColumn) {
+        updateData.emailHash = emailHash;
+      }
+      if (this.pqcColumn?.isEnabled()) {
+        updateData.emailEnc = dto.email
+          ? (this.pqcColumn.encryptColumn(dto.email, 'clients', id)?.ciphertext ?? null)
+          : null;
+        updateData.piiKid = this.pqcColumn.getActiveKid();
+      }
     }
     if (dto.preferredLanguage !== undefined || dto.language !== undefined) {
       updateData.preferredLanguage = dto.preferredLanguage || dto.language;
@@ -391,7 +476,14 @@ export class ClientsService implements OnModuleInit {
       updateData.accountStatus = dto.accountStatus;
     }
     if (dto.dateOfBirth !== undefined || dto.dob !== undefined) {
-      updateData.dateOfBirth = dto.dateOfBirth ? new Date(dto.dateOfBirth) : undefined;
+      const dobVal = dto.dateOfBirth ? new Date(dto.dateOfBirth) : undefined;
+      updateData.dateOfBirth = dobVal;
+      if (this.pqcColumn?.isEnabled()) {
+        updateData.dateOfBirthEnc = dobVal
+          ? (this.pqcColumn.encryptColumn(dobVal.toISOString(), 'clients', id)?.ciphertext ?? null)
+          : null;
+        updateData.piiKid = this.pqcColumn.getActiveKid();
+      }
     }
     if (
       dto.communicationConsent === ConsentStatus.PENDING &&
@@ -409,13 +501,28 @@ export class ClientsService implements OnModuleInit {
         );
       }
       const newPhone = phoneResult.e164;
+      const newPhoneHash = this.pqcColumn?.computePhoneBlindIndex(newPhone) ?? undefined;
       const conflict = await this.prisma.client.findFirst({
-        where: { whatsappNumber: newPhone, id: { not: id } },
+        where: {
+          OR: [
+            { whatsappNumber: newPhone },
+            ...(newPhoneHash ? [{ whatsappNumberHash: newPhoneHash }] : []),
+          ],
+          id: { not: id },
+        },
       });
       if (conflict) {
         throw new ConflictException(`Phone ${newPhone} already registered`);
       }
       updateData.whatsappNumber = newPhone;
+      if (newPhoneHash !== undefined) {
+        updateData.whatsappNumberHash = newPhoneHash;
+      }
+      if (this.pqcColumn?.isEnabled()) {
+        updateData.whatsappNumberEnc =
+          this.pqcColumn.encryptColumn(newPhone, 'clients', id)?.ciphertext ?? null;
+        updateData.piiKid = this.pqcColumn.getActiveKid();
+      }
     }
 
     let updated: Client;
@@ -571,22 +678,30 @@ export class ClientsService implements OnModuleInit {
     const erasedPhone = `+ERASED_${id.replace(/-/g, '').slice(0, 10)}`;
 
     await this.prisma.$transaction(async (tx) => {
-      // 1. Anonymize Client table
+      // 1. Anonymize Client table & scrub PQC encrypted/blind-index columns
       await tx.client.update({
         where: { id },
         data: {
           fullName: erasedToken,
           email: erasedEmail,
+          emailHash: null,
+          emailEnc: null,
           whatsappNumber: erasedPhone,
+          whatsappNumberHash: null,
+          whatsappNumberEnc: null,
           dateOfBirth: null,
+          dateOfBirthEnc: null,
+          piiKid: null,
+          lastMessagePreview: null,
           accountStatus: AccountStatus.INACTIVE,
           communicationConsent: ConsentStatus.OPTED_OUT,
           deletedAt: now,
         },
       });
 
-      // 2. Delete tags
+      // 2. Delete tags and chat messages
       await tx.clientTag.deleteMany({ where: { clientId: id } });
+      await tx.chatMessage?.deleteMany({ where: { clientId: id } });
 
       // 3. Anonymize variableValues in message logs
       await tx.messageLog.updateMany({
@@ -757,12 +872,23 @@ export class ClientsService implements OnModuleInit {
       const digitVariants = Array.from(
         new Set([digits, strippedZero, last10].filter((d) => d.length >= 4)),
       );
-      where.OR = [
+      const orClauses: Prisma.ClientWhereInput[] = [
         { fullName: { contains: term, mode: 'insensitive' } },
         { email: { contains: term, mode: 'insensitive' } },
         { whatsappNumber: { contains: term, mode: 'insensitive' } },
         ...digitVariants.map((d) => ({ whatsappNumber: { contains: d } })),
       ];
+      if (this.pqcColumn?.isEnabled()) {
+        if (digits.length >= 7) {
+          const phoneHash = this.pqcColumn.computePhoneBlindIndex(term);
+          if (phoneHash) orClauses.push({ whatsappNumberHash: phoneHash });
+        }
+        if (term.includes('@')) {
+          const emailHash = this.pqcColumn.computeBlindIndex(term);
+          if (emailHash) orClauses.push({ emailHash });
+        }
+      }
+      where.OR = orClauses;
     }
 
     const skip = (page - 1) * limit;
@@ -774,7 +900,9 @@ export class ClientsService implements OnModuleInit {
           id: true,
           fullName: true,
           whatsappNumber: true,
+          whatsappNumberEnc: true,
           email: true,
+          emailEnc: true,
           categoryTier: true,
           communicationConsent: true,
           lastMessageAt: true,
@@ -789,19 +917,22 @@ export class ClientsService implements OnModuleInit {
       }),
     ]);
 
-    const data = rows.map((c) => ({
-      id: c.id,
-      fullName: c.fullName,
-      whatsappNumber: c.whatsappNumber,
-      email: c.email,
-      categoryTier: c.categoryTier,
-      communicationConsent: c.communicationConsent,
-      lastMessage: c.lastMessagePreview,
-      lastMessageAt: c.lastMessageAt ? c.lastMessageAt.toISOString() : null,
-      lastMessageDirection: c.lastMessageDirection as 'inbound' | 'outbound' | null,
-      lastMessageStatus: c.lastMessageStatus,
-      unreadCount: c.unreadCount,
-    }));
+    const data = rows.map((row) => {
+      const c = this.decryptClientPii(row);
+      return {
+        id: c.id,
+        fullName: c.fullName,
+        whatsappNumber: c.whatsappNumber,
+        email: c.email,
+        categoryTier: c.categoryTier,
+        communicationConsent: c.communicationConsent,
+        lastMessage: c.lastMessagePreview,
+        lastMessageAt: c.lastMessageAt ? c.lastMessageAt.toISOString() : null,
+        lastMessageDirection: c.lastMessageDirection as 'inbound' | 'outbound' | null,
+        lastMessageStatus: c.lastMessageStatus,
+        unreadCount: c.unreadCount,
+      };
+    });
 
     return {
       data,

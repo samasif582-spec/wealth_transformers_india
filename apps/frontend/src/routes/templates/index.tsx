@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   FileText,
   Plus,
@@ -141,6 +142,7 @@ export const TemplatesPage: React.FC = () => {
   const [page, setPage] = useState(1);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const queryClient = useQueryClient();
 
   // New Template form state
   const [newTemplate, setNewTemplate] = useState({
@@ -326,6 +328,8 @@ export const TemplatesPage: React.FC = () => {
       if (createdTemplate?.id) {
         await apiClient.post(`/templates/${createdTemplate.id}/submit`);
       }
+
+      void queryClient.invalidateQueries({ queryKey: ['dashboard', 'admin'] });
 
       toast.success(
         'Template Submitted for Approval',

@@ -54,6 +54,13 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       isHydrating: false,
     });
     void clearAllPiiCaches();
+    try {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('wt:logout'));
+      }
+    } catch {
+      // ignore event dispatch errors in non-browser environments
+    }
     void axios
       .post(
         `${getApiBaseUrl()}/auth/logout`,

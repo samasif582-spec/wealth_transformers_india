@@ -13,8 +13,20 @@ import { WebhooksService } from '../webhooks/webhooks.service';
 
 describe('WS8 Race Condition & Concurrency Regression Suite', () => {
   describe('1. Refresh-token rotation (AuthService.refresh)', () => {
+    const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const createRs256JwtService = () =>
+      new JwtService({
+        privateKey,
+        publicKey,
+        signOptions: { algorithm: 'RS256' },
+      });
+
     it('allows only ONE concurrent refresh to succeed when two requests race with the same token', async () => {
-      const jwtService = new JwtService({ secret: 'test-secret' });
+      const jwtService = createRs256JwtService();
       const config = {
         get: jest.fn((_key: string, def?: unknown) => def),
       } as unknown as ConfigService;
@@ -74,7 +86,7 @@ describe('WS8 Race Condition & Concurrency Regression Suite', () => {
     });
 
     it('enforces DB CAS updateMany even when jti is absent', async () => {
-      const jwtService = new JwtService({ secret: 'test-secret' });
+      const jwtService = createRs256JwtService();
       const config = {
         get: jest.fn((_key: string, def?: unknown) => def),
       } as unknown as ConfigService;
@@ -379,8 +391,8 @@ describe('WS8 Race Condition & Concurrency Regression Suite', () => {
       const mockReq = { headers: {} } as any;
 
       const results = await Promise.allSettled([
-        controller.streamChatEvents(ticket, undefined, mockReq, mockRes),
-        controller.streamChatEvents(ticket, undefined, mockReq, mockRes),
+        controller.streamChatEvents(ticket, mockRes),
+        controller.streamChatEvents(ticket, mockRes),
       ]);
 
       const fulfilled = results.filter((r) => r.status === 'fulfilled');

@@ -16,6 +16,7 @@ import { FilterTemplateDto } from './dto/filter-template.dto';
 import { TemplatePreviewDto } from './dto/template-preview.dto';
 import { MetaTemplatesAdapter } from './meta-templates.adapter';
 import { SEBI_AMFI_MANDATORY_FOOTER } from './templates.constants';
+import { assertSafeExternalImageUrl } from '../campaigns/campaign-export-formatter';
 
 // ─── Placeholder & Property P6 Validation ───────────────────────────────────
 
@@ -310,6 +311,14 @@ export class TemplatesService implements OnModuleInit {
         ? dto.header_media_id
         : null;
 
+    if (dto.header_media_url && !dto.header_media_url.startsWith('data:image/')) {
+      try {
+        await assertSafeExternalImageUrl(dto.header_media_url);
+      } catch (err: any) {
+        throw new BadRequestException(`Invalid header_media_url: ${err?.message || 'Blocked URL'}`);
+      }
+    }
+
     const enrichedSchema: Record<string, any> = {
       ...((schema as any) || {}),
       ...(dto.header_media_url ? { headerMediaUrl: dto.header_media_url } : {}),
@@ -373,12 +382,28 @@ export class TemplatesService implements OnModuleInit {
     const latestVersion = template.versions[0];
     const nextVersionNumber = (latestVersion?.versionNumber ?? 0) + 1;
 
+    if (dto.header_media_url && !dto.header_media_url.startsWith('data:image/')) {
+      try {
+        await assertSafeExternalImageUrl(dto.header_media_url);
+      } catch (err: any) {
+        throw new BadRequestException(`Invalid header_media_url: ${err?.message || 'Blocked URL'}`);
+      }
+    }
+
     // Create immutable new version
     const validHeaderMediaId =
       dto.header_media_id &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(dto.header_media_id)
         ? dto.header_media_id
         : latestVersion?.headerMediaId ?? null;
+
+    if (dto.header_media_url && !dto.header_media_url.startsWith('data:image/')) {
+      try {
+        await assertSafeExternalImageUrl(dto.header_media_url);
+      } catch (err: any) {
+        throw new BadRequestException(`Invalid header_media_url: ${err?.message || 'Blocked URL'}`);
+      }
+    }
 
     const enrichedSchema: Record<string, any> = {
       ...((schema as any) || (latestVersion?.variableSchema as any) || {}),

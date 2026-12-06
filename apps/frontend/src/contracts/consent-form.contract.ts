@@ -8,7 +8,7 @@ export const ManualConsentReasonSchema = z
 export function validateManualConsentReason(reason?: string): { valid: boolean; error?: string } {
   const result = ManualConsentReasonSchema.safeParse(reason?.trim());
   if (!result.success) {
-    return { valid: false, error: result.error.errors[0]?.message };
+    return { valid: false, error: result.error.issues[0]?.message };
   }
   return { valid: true };
 }

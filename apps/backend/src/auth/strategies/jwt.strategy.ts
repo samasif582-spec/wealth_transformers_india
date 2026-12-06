@@ -21,10 +21,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     const prevKeyId = config.get<string>('JWT_KEY_ID_PREV', 'wt-rs256-v1');
 
     super({
-      jwtFromRequest: ExtractJwt.fromExtractors([
-        ExtractJwt.fromAuthHeaderAsBearerToken(),
-        (req: any) => (typeof req?.query?.token === 'string' ? req.query.token : null),
-      ]),
+      jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
       secretOrKeyProvider: (_req: any, rawJwtToken: string, done: (err: any, key?: string) => void) => {
         try {

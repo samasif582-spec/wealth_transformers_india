@@ -1,11 +1,15 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { PqcColumnService } from '../crypto/pqc-column.service';
+import * as crypto from 'crypto';
 import * as Papa from 'papaparse';
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import * as fs from 'fs';
 import { normalizeToE164 } from './utils/phone-normalizer';
 import { CategoryTier, ConsentStatus, AccountStatus } from '@prisma/client';
+
+export const MAX_IMPORT_ROWS = 50000;
 
 export interface ImportError {
   line: number;
@@ -130,6 +134,7 @@ export class CsvImportService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
+    @Optional() private readonly pqcColumn?: PqcColumnService,
   ) {}
 
   /**
@@ -149,23 +154,50 @@ export class CsvImportService {
 
     try {
       if (isXlsx) {
-        let workbook: XLSX.WorkBook;
+        const workbook = new ExcelJS.Workbook();
         if (input.buffer) {
-          workbook = XLSX.read(input.buffer, { type: 'buffer', dense: true });
+          await workbook.xlsx.load(input.buffer as any);
         } else if (input.filePath) {
-          workbook = XLSX.readFile(input.filePath, { dense: true });
+          await workbook.xlsx.readFile(input.filePath);
         } else {
           throw new BadRequestException('No import data provided');
         }
 
-        const firstSheetName = workbook.SheetNames[0];
-        if (!firstSheetName || !workbook.Sheets[firstSheetName]) {
+        const sheet = workbook.worksheets[0];
+        if (!sheet) {
           throw new BadRequestException('Workbook contains no readable sheets');
         }
-        const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(
-          workbook.Sheets[firstSheetName],
-          { raw: true, defval: '' },
-        );
+
+        const headerRow = sheet.getRow(1);
+        const headers: string[] = [];
+        headerRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+          headers[colNumber] = String(cell.text ?? cell.value ?? '').trim();
+        });
+
+        const rawRows: Array<Record<string, any>> = [];
+        sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+          if (rowNumber === 1) return;
+          if (rawRows.length >= MAX_IMPORT_ROWS + 1) return;
+          const record: Record<string, any> = {};
+          for (let col = 1; col < headers.length; col++) {
+            const key = headers[col];
+            if (!key) continue;
+            const cell = row.getCell(col);
+            const val = cell.value;
+            if (val && typeof val === 'object' && 'result' in val) {
+              record[key] = (val as any).result ?? '';
+            } else if (val && typeof val === 'object' && 'text' in val) {
+              record[key] = (val as any).text ?? '';
+            } else {
+              record[key] = val ?? '';
+            }
+          }
+          rawRows.push(record);
+        });
+
+        if (rawRows.length > MAX_IMPORT_ROWS) {
+          throw new BadRequestException(`Import exceeds maximum allowed rows (${MAX_IMPORT_ROWS})`);
+        }
         const sanitizedRows = rawRows
           .filter((r) => Object.values(r).some((v) => String(v ?? '').trim() !== ''))
           .map((r) => {
@@ -216,6 +248,10 @@ export class CsvImportService {
       skipEmptyLines: 'greedy',
       transformHeader: (h) => h.trim().toLowerCase(),
     });
+
+    if (parsed.data.length > MAX_IMPORT_ROWS) {
+      throw new BadRequestException(`Import exceeds maximum allowed rows (${MAX_IMPORT_ROWS})`);
+    }
 
     // Check mandatory header fields using normalized keys
     const fields = parsed.meta.fields || [];
@@ -430,9 +466,48 @@ export class CsvImportService {
         const chunk = validatedRows.slice(i, i + BATCH_SIZE);
         await this.prisma.$transaction(async (tx) => {
           for (const item of chunk) {
+            const phoneHash = this.pqcColumn?.computePhoneBlindIndex(item.whatsappNumber) ?? null;
+            const emailHash = item.email ? (this.pqcColumn?.computeBlindIndex(item.email) ?? null) : null;
+            const existingClient = tx.client.findFirst
+              ? await tx.client.findFirst({
+                  where: {
+                    OR: [
+                      { whatsappNumber: item.whatsappNumber },
+                      ...(phoneHash ? [{ whatsappNumberHash: phoneHash }] : []),
+                    ],
+                  },
+                  select: { id: true },
+                })
+              : null;
+            const rowId = existingClient?.id ?? crypto.randomUUID();
+            const pqcFields: Record<string, any> = {
+              ...(phoneHash !== null ? { whatsappNumberHash: phoneHash } : {}),
+              ...(item.email !== undefined ? { emailHash } : {}),
+            };
+            if (this.pqcColumn?.isEnabled()) {
+              const phoneEnc = this.pqcColumn.encryptColumn(item.whatsappNumber, 'clients', rowId);
+              if (phoneEnc) pqcFields.whatsappNumberEnc = phoneEnc.ciphertext;
+              if (item.email) {
+                const emailEnc = this.pqcColumn.encryptColumn(item.email, 'clients', rowId);
+                if (emailEnc) pqcFields.emailEnc = emailEnc.ciphertext;
+              }
+              if (item.dateOfBirth) {
+                const dobEnc = this.pqcColumn.encryptColumn(
+                  item.dateOfBirth.toISOString(),
+                  'clients',
+                  rowId,
+                );
+                if (dobEnc) pqcFields.dateOfBirthEnc = dobEnc.ciphertext;
+              }
+              pqcFields.piiKid = this.pqcColumn.getActiveKid();
+            }
+
             const client = await tx.client.upsert({
-              where: { whatsappNumber: item.whatsappNumber },
+              where: existingClient
+                ? { id: existingClient.id }
+                : { whatsappNumber: item.whatsappNumber },
               create: {
+                id: rowId,
                 fullName: item.fullName,
                 whatsappNumber: item.whatsappNumber,
                 email: item.email,
@@ -441,6 +516,7 @@ export class CsvImportService {
                 dateOfBirth: item.dateOfBirth,
                 communicationConsent: item.consentStatus,
                 accountStatus: AccountStatus.ACTIVE,
+                ...pqcFields,
               },
               update: {
                 fullName: item.fullName,
@@ -451,6 +527,7 @@ export class CsvImportService {
                 communicationConsent: item.consentStatus,
                 accountStatus: AccountStatus.ACTIVE,
                 deletedAt: null,
+                ...pqcFields,
               },
             });
 

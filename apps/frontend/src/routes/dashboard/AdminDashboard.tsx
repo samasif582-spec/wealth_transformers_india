@@ -61,7 +61,8 @@ export const AdminDashboard: React.FC = () => {
     refetch: fetchAdminData,
   } = useQuery<AdminDashboardCache>({
     queryKey: ['dashboard', 'admin'],
-    staleTime: 30_000,
+    staleTime: 0,
+    refetchOnMount: 'always',
     gcTime: 10 * 60_000,
     initialData: () => getCachedValueSync<AdminDashboardCache>('wt:dashboard:admin'),
     queryFn: async () => {
