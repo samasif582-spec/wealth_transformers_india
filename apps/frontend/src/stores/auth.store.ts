@@ -30,22 +30,48 @@ interface AuthState {
   switchRole: (role: UserRole) => void;
 }
 
+const SESSION_HINT_KEY = 'wt_has_session';
+
+const setSessionHint = (active: boolean): void => {
+  try {
+    if (typeof window === 'undefined') return;
+    if (active) {
+      window.localStorage.setItem(SESSION_HINT_KEY, '1');
+    } else {
+      window.localStorage.removeItem(SESSION_HINT_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+};
+
+const hasSessionHint = (): boolean => {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem(SESSION_HINT_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
 export const useAuthStore = create<AuthState>()((set, get) => ({
   user: null,
   activeRole: null,
   accessToken: null,
   isAuthenticated: false,
   isHydrating: true,
-  setUser: (user: User, accessToken: string) =>
+  setUser: (user: User, accessToken: string) => {
+    setSessionHint(true);
     set({
       user,
       activeRole: user.role,
       accessToken,
       isAuthenticated: true,
       isHydrating: false,
-    }),
+    });
+  },
   clearSession: () => {
     const token = get().accessToken;
+    setSessionHint(false);
     set({
       user: null,
       activeRole: null,
@@ -75,11 +101,13 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         // Ignore network/401 errors when clearing session
       });
   },
-  setTokens: (accessToken: string) =>
+  setTokens: (accessToken: string) => {
+    setSessionHint(true);
     set({
       accessToken,
       isAuthenticated: true,
-    }),
+    });
+  },
   hydrateSession: async () => {
     let legacyRefreshToken: string | undefined;
     try {
@@ -102,6 +130,16 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       set({ isHydrating: false });
       return;
     }
+    if (!legacyRefreshToken && !hasSessionHint()) {
+      set({
+        user: null,
+        activeRole: null,
+        accessToken: null,
+        isAuthenticated: false,
+        isHydrating: false,
+      });
+      return;
+    }
     try {
       const baseUrl = getApiBaseUrl();
       const { data } = await axios.post<{ accessToken: string }>(
@@ -122,6 +160,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         isHydrating: false,
       });
     } catch {
+      setSessionHint(false);
       set({
         user: null,
         activeRole: null,

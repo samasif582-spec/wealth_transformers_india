@@ -6,6 +6,7 @@ import * as crypto from 'crypto';
 import * as Papa from 'papaparse';
 import ExcelJS from 'exceljs';
 import * as fs from 'fs';
+import { Readable } from 'stream';
 import { normalizeToE164 } from './utils/phone-normalizer';
 import { CategoryTier, ConsentStatus, AccountStatus } from '@prisma/client';
 
@@ -145,92 +146,157 @@ export class CsvImportService {
     actorUserId?: string,
   ): Promise<ImportResult> {
     const filename = input.filename || 'import.csv';
-    const isXlsx =
-      filename.endsWith('.xlsx') ||
-      filename.endsWith('.xls') ||
-      (input.filename && /\.(xlsx|xls)$/i.test(input.filename));
+    const lowerName = filename.toLowerCase();
 
-    let csvText: string;
+    if (lowerName.endsWith('.xls')) {
+      if (input.filePath) fs.unlink(input.filePath, () => {});
+      throw new BadRequestException(
+        'Legacy .xls binary format is not supported. Please save the file as .xlsx or .csv and re-upload.',
+      );
+    }
+
+    const isXlsx = lowerName.endsWith('.xlsx');
 
     try {
       if (isXlsx) {
-        const workbook = new ExcelJS.Workbook();
-        if (input.buffer) {
-          await workbook.xlsx.load(input.buffer as any);
-        } else if (input.filePath) {
-          await workbook.xlsx.readFile(input.filePath);
-        } else {
-          throw new BadRequestException('No import data provided');
-        }
-
-        const sheet = workbook.worksheets[0];
-        if (!sheet) {
-          throw new BadRequestException('Workbook contains no readable sheets');
-        }
-
-        const headerRow = sheet.getRow(1);
-        const headers: string[] = [];
-        headerRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-          headers[colNumber] = String(cell.text ?? cell.value ?? '').trim();
-        });
-
-        const rawRows: Array<Record<string, any>> = [];
-        sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-          if (rowNumber === 1) return;
-          if (rawRows.length >= MAX_IMPORT_ROWS + 1) return;
-          const record: Record<string, any> = {};
-          for (let col = 1; col < headers.length; col++) {
-            const key = headers[col];
-            if (!key) continue;
-            const cell = row.getCell(col);
-            const val = cell.value;
-            if (val && typeof val === 'object' && 'result' in val) {
-              record[key] = (val as any).result ?? '';
-            } else if (val && typeof val === 'object' && 'text' in val) {
-              record[key] = (val as any).text ?? '';
-            } else {
-              record[key] = val ?? '';
-            }
-          }
-          rawRows.push(record);
-        });
-
-        if (rawRows.length > MAX_IMPORT_ROWS) {
-          throw new BadRequestException(`Import exceeds maximum allowed rows (${MAX_IMPORT_ROWS})`);
-        }
-        const sanitizedRows = rawRows
-          .filter((r) => Object.values(r).some((v) => String(v ?? '').trim() !== ''))
-          .map((r) => {
-            const out: Record<string, string> = {};
-            for (const [k, v] of Object.entries(r)) {
-              if (typeof v === 'number' && Number.isFinite(v)) {
-                out[k] = Number.isInteger(v) ? v.toFixed(0) : String(v);
-              } else if (v instanceof Date) {
-                out[k] = v.toISOString().split('T')[0];
-              } else {
-                out[k] = String(v ?? '');
-              }
-            }
-            return out;
-          });
-        csvText = Papa.unparse(sanitizedRows);
-      } else {
-        if (input.buffer) {
-          csvText = input.buffer.toString('utf-8');
-        } else if (input.filePath) {
-          csvText = await fs.promises.readFile(input.filePath, 'utf-8');
-        } else {
-          throw new BadRequestException('No import data provided');
-        }
+        const { headers, rows } = await this.readXlsxRowsStreaming(input);
+        return await this.validateAndPersistRows(rows, headers, filename, actorUserId);
       }
+
+      let csvText: string;
+      if (input.buffer) {
+        csvText = input.buffer.toString('utf-8');
+      } else if (input.filePath) {
+        csvText = await fs.promises.readFile(input.filePath, 'utf-8');
+      } else {
+        throw new BadRequestException('No import data provided');
+      }
+
+      return await this.parseAndPersist(csvText, filename, actorUserId);
     } finally {
-      // If a temporary filePath was provided, clean it up
       if (input.filePath) {
         fs.unlink(input.filePath, () => {});
       }
     }
+  }
 
-    return this.parseAndPersist(csvText, filename, actorUserId);
+  private async verifyZipMagicBytes(input: { buffer?: Buffer; filePath?: string }): Promise<void> {
+    let header: Buffer;
+    if (input.buffer) {
+      header = input.buffer.subarray(0, 4);
+    } else if (input.filePath) {
+      const fh = await fs.promises.open(input.filePath, 'r');
+      try {
+        header = Buffer.alloc(4);
+        await fh.read(header, 0, 4, 0);
+      } finally {
+        await fh.close();
+      }
+    } else {
+      throw new BadRequestException('No import data provided');
+    }
+
+    if (header.length < 2 || header[0] !== 0x50 || header[1] !== 0x4b) {
+      throw new BadRequestException('Invalid .xlsx file: corrupted or unsupported Excel archive');
+    }
+  }
+
+  private formatExcelCellValue(val: unknown): string {
+    if (val === undefined || val === null) return '';
+    if (typeof val === 'object') {
+      if (val instanceof Date) {
+        return Number.isNaN(val.getTime()) ? '' : val.toISOString().split('T')[0];
+      }
+      if ('result' in (val as Record<string, unknown>)) {
+        return this.formatExcelCellValue((val as { result?: unknown }).result);
+      }
+      if ('text' in (val as Record<string, unknown>)) {
+        return String((val as { text?: unknown }).text ?? '').trim();
+      }
+      if ('richText' in (val as Record<string, unknown>) && Array.isArray((val as { richText?: unknown[] }).richText)) {
+        return (val as { richText: Array<{ text?: string }> }).richText
+          .map((part) => part?.text ?? '')
+          .join('')
+          .trim();
+      }
+    }
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return Number.isInteger(val) ? val.toFixed(0) : String(val);
+    }
+    return String(val).trim();
+  }
+
+  private async readXlsxRowsStreaming(input: {
+    buffer?: Buffer;
+    filePath?: string;
+  }): Promise<{ headers: string[]; rows: Array<Record<string, string>> }> {
+    await this.verifyZipMagicBytes(input);
+
+    const stream = input.buffer
+      ? Readable.from(input.buffer)
+      : fs.createReadStream(input.filePath!);
+
+    const headers: string[] = [];
+    const rows: Array<Record<string, string>> = [];
+    let foundSheet = false;
+
+    try {
+      const workbookReader = new ExcelJS.stream.xlsx.WorkbookReader(stream, {
+        worksheets: 'emit',
+        entries: 'emit',
+        sharedStrings: 'cache',
+        styles: 'ignore',
+        hyperlinks: 'ignore',
+      });
+
+      for await (const worksheetReader of workbookReader) {
+        if (foundSheet) break;
+        foundSheet = true;
+
+        for await (const row of worksheetReader) {
+          const rawValues = Array.isArray(row.values) ? row.values : [];
+          if (row.number === 1) {
+            for (let col = 1; col < rawValues.length; col++) {
+              headers[col] = this.formatExcelCellValue(rawValues[col]).toLowerCase();
+            }
+            continue;
+          }
+
+          if (rows.length >= MAX_IMPORT_ROWS) {
+            throw new BadRequestException(`Import exceeds maximum allowed rows (${MAX_IMPORT_ROWS})`);
+          }
+
+          const record: Record<string, string> = {};
+          let hasAnyValue = false;
+          for (let col = 1; col < headers.length; col++) {
+            const key = headers[col];
+            if (!key) continue;
+            const formatted = this.formatExcelCellValue(rawValues[col]);
+            if (formatted !== '') hasAnyValue = true;
+            record[key] = formatted;
+          }
+          if (hasAnyValue) {
+            rows.push(record);
+          }
+        }
+        break;
+      }
+    } catch (err: any) {
+      if (err instanceof BadRequestException) throw err;
+      this.logger.warn(`Failed to parse .xlsx stream: ${err?.message || err}`);
+      throw new BadRequestException(
+        `Unable to read .xlsx file: ${err?.message || 'malformed workbook'}`,
+      );
+    }
+
+    if (!foundSheet) {
+      throw new BadRequestException('Workbook contains no readable sheets');
+    }
+
+    return {
+      headers: headers.filter(Boolean),
+      rows,
+    };
   }
 
   /**
@@ -253,8 +319,25 @@ export class CsvImportService {
       throw new BadRequestException(`Import exceeds maximum allowed rows (${MAX_IMPORT_ROWS})`);
     }
 
+    return this.validateAndPersistRows(
+      parsed.data,
+      parsed.meta.fields || [],
+      filename,
+      actorUserId,
+    );
+  }
+
+  private async validateAndPersistRows(
+    rows: Array<Record<string, string>>,
+    fields: string[],
+    filename: string,
+    actorUserId?: string,
+  ): Promise<ImportResult> {
+    if (rows.length > MAX_IMPORT_ROWS) {
+      throw new BadRequestException(`Import exceeds maximum allowed rows (${MAX_IMPORT_ROWS})`);
+    }
+
     // Check mandatory header fields using normalized keys
-    const fields = parsed.meta.fields || [];
     const normalizedFields = fields.map((f) => f.toLowerCase().replace(/[\s_\-]/g, ''));
 
     const hasNameHeader =
@@ -293,7 +376,7 @@ export class CsvImportService {
     const validatedRows: ValidatedClientRow[] = [];
     const phoneSet = new Set<string>();
 
-    parsed.data.forEach((row, index) => {
+    rows.forEach((row, index) => {
       const hasAnyData = Object.values(row).some((v) => String(v ?? '').trim() !== '');
       if (!hasAnyData) return;
       const line = index + 2; // Line 1 is header row
@@ -464,12 +547,50 @@ export class CsvImportService {
     try {
       for (let i = 0; i < validatedRows.length; i += BATCH_SIZE) {
         const chunk = validatedRows.slice(i, i + BATCH_SIZE);
-        await this.prisma.$transaction(async (tx) => {
-          for (const item of chunk) {
-            const phoneHash = this.pqcColumn?.computePhoneBlindIndex(item.whatsappNumber) ?? null;
-            const emailHash = item.email ? (this.pqcColumn?.computeBlindIndex(item.email) ?? null) : null;
-            const existingClient = tx.client.findFirst
-              ? await tx.client.findFirst({
+        await this.prisma.$transaction(
+          async (tx) => {
+            const phones = chunk.map((item) => item.whatsappNumber);
+            const phoneHashes = chunk
+              .map((item) => this.pqcColumn?.computePhoneBlindIndex(item.whatsappNumber) ?? null)
+              .filter((h): h is string => h !== null);
+
+            const existingMapByPhone = new Map<string, string>();
+            const existingMapByHash = new Map<string, string>();
+            if (tx.client.findMany) {
+              const existingClients = await tx.client.findMany({
+                where: {
+                  OR: [
+                    { whatsappNumber: { in: phones } },
+                    ...(phoneHashes.length > 0 ? [{ whatsappNumberHash: { in: phoneHashes } }] : []),
+                  ],
+                },
+                select: { id: true, whatsappNumber: true, whatsappNumberHash: true },
+              });
+              for (const c of existingClients) {
+                if (c.whatsappNumber) existingMapByPhone.set(c.whatsappNumber, c.id);
+                if ((c as any).whatsappNumberHash) {
+                  existingMapByHash.set((c as any).whatsappNumberHash, c.id);
+                }
+              }
+            }
+
+            const consentBatch: Array<{
+              clientId: string;
+              consentStatus: ConsentStatus;
+              consentSource: 'IMPORT';
+              reason: string;
+              recordedByUserId?: string;
+            }> = [];
+
+            for (const item of chunk) {
+              const phoneHash = this.pqcColumn?.computePhoneBlindIndex(item.whatsappNumber) ?? null;
+              const emailHash = item.email ? (this.pqcColumn?.computeBlindIndex(item.email) ?? null) : null;
+              let existingId =
+                existingMapByPhone.get(item.whatsappNumber) ??
+                (phoneHash ? existingMapByHash.get(phoneHash) : undefined);
+
+              if (!existingId && !tx.client.findMany && tx.client.findFirst) {
+                const existingClient = await tx.client.findFirst({
                   where: {
                     OR: [
                       { whatsappNumber: item.whatsappNumber },
@@ -477,72 +598,83 @@ export class CsvImportService {
                     ],
                   },
                   select: { id: true },
-                })
-              : null;
-            const rowId = existingClient?.id ?? crypto.randomUUID();
-            const pqcFields: Record<string, any> = {
-              ...(phoneHash !== null ? { whatsappNumberHash: phoneHash } : {}),
-              ...(item.email !== undefined ? { emailHash } : {}),
-            };
-            if (this.pqcColumn?.isEnabled()) {
-              const phoneEnc = this.pqcColumn.encryptColumn(item.whatsappNumber, 'clients', rowId);
-              if (phoneEnc) pqcFields.whatsappNumberEnc = phoneEnc.ciphertext;
-              if (item.email) {
-                const emailEnc = this.pqcColumn.encryptColumn(item.email, 'clients', rowId);
-                if (emailEnc) pqcFields.emailEnc = emailEnc.ciphertext;
+                });
+                existingId = existingClient?.id;
               }
-              if (item.dateOfBirth) {
-                const dobEnc = this.pqcColumn.encryptColumn(
-                  item.dateOfBirth.toISOString(),
-                  'clients',
-                  rowId,
-                );
-                if (dobEnc) pqcFields.dateOfBirthEnc = dobEnc.ciphertext;
+
+              const rowId = existingId ?? crypto.randomUUID();
+              const pqcFields: Record<string, any> = {
+                ...(phoneHash !== null ? { whatsappNumberHash: phoneHash } : {}),
+                ...(item.email !== undefined ? { emailHash } : {}),
+              };
+              if (this.pqcColumn?.isEnabled()) {
+                const phoneEnc = this.pqcColumn.encryptColumn(item.whatsappNumber, 'clients', rowId);
+                if (phoneEnc) pqcFields.whatsappNumberEnc = phoneEnc.ciphertext;
+                if (item.email) {
+                  const emailEnc = this.pqcColumn.encryptColumn(item.email, 'clients', rowId);
+                  if (emailEnc) pqcFields.emailEnc = emailEnc.ciphertext;
+                }
+                if (item.dateOfBirth) {
+                  const dobEnc = this.pqcColumn.encryptColumn(
+                    item.dateOfBirth.toISOString(),
+                    'clients',
+                    rowId,
+                  );
+                  if (dobEnc) pqcFields.dateOfBirthEnc = dobEnc.ciphertext;
+                }
+                pqcFields.piiKid = this.pqcColumn.getActiveKid();
               }
-              pqcFields.piiKid = this.pqcColumn.getActiveKid();
+
+              const client = await tx.client.upsert({
+                where: existingId
+                  ? { id: existingId }
+                  : { whatsappNumber: item.whatsappNumber },
+                create: {
+                  id: rowId,
+                  fullName: item.fullName,
+                  whatsappNumber: item.whatsappNumber,
+                  email: item.email,
+                  categoryTier: item.categoryTier,
+                  preferredLanguage: item.preferredLanguage,
+                  dateOfBirth: item.dateOfBirth,
+                  communicationConsent: item.consentStatus,
+                  accountStatus: AccountStatus.ACTIVE,
+                  ...pqcFields,
+                },
+                update: {
+                  fullName: item.fullName,
+                  email: item.email,
+                  categoryTier: item.categoryTier,
+                  preferredLanguage: item.preferredLanguage,
+                  dateOfBirth: item.dateOfBirth,
+                  communicationConsent: item.consentStatus,
+                  accountStatus: AccountStatus.ACTIVE,
+                  deletedAt: null,
+                  ...pqcFields,
+                },
+              });
+
+              consentBatch.push({
+                clientId: client.id,
+                consentStatus: item.consentStatus,
+                consentSource: 'IMPORT',
+                reason: `Bulk import from file: ${filename}`,
+                recordedByUserId: actorUserId,
+              });
             }
 
-            const client = await tx.client.upsert({
-              where: existingClient
-                ? { id: existingClient.id }
-                : { whatsappNumber: item.whatsappNumber },
-              create: {
-                id: rowId,
-                fullName: item.fullName,
-                whatsappNumber: item.whatsappNumber,
-                email: item.email,
-                categoryTier: item.categoryTier,
-                preferredLanguage: item.preferredLanguage,
-                dateOfBirth: item.dateOfBirth,
-                communicationConsent: item.consentStatus,
-                accountStatus: AccountStatus.ACTIVE,
-                ...pqcFields,
-              },
-              update: {
-                fullName: item.fullName,
-                email: item.email,
-                categoryTier: item.categoryTier,
-                preferredLanguage: item.preferredLanguage,
-                dateOfBirth: item.dateOfBirth,
-                communicationConsent: item.consentStatus,
-                accountStatus: AccountStatus.ACTIVE,
-                deletedAt: null,
-                ...pqcFields,
-              },
-            });
-
-            // Insert immutable consent record for import
-            await tx.whatsappConsent.create({
-              data: {
-              clientId: client.id,
-              consentStatus: item.consentStatus,
-              consentSource: 'IMPORT',
-              reason: `Bulk import from file: ${filename}`,
-              recordedByUserId: actorUserId,
-            },
-          });
-        }
-      });
+            if (consentBatch.length > 0) {
+              if (tx.whatsappConsent.createMany) {
+                await tx.whatsappConsent.createMany({ data: consentBatch });
+              } else {
+                for (const data of consentBatch) {
+                  await tx.whatsappConsent.create({ data });
+                }
+              }
+            }
+          },
+          { maxWait: 10_000, timeout: 60_000 },
+        );
       }
 
       // Audit log after successful import

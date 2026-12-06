@@ -46,7 +46,7 @@ import { ErasureRequestDto } from './dto/erasure-request.dto';
 import { SendCustomMessageDto } from './dto/send-custom-message.dto';
 import { JwtPayload } from '../auth/auth.service';
 
-const ALLOWED_IMPORT_EXTENSIONS = new Set(['.csv', '.xlsx', '.xls']);
+const ALLOWED_IMPORT_EXTENSIONS = new Set(['.csv', '.xlsx']);
 const ALLOWED_CHAT_MEDIA_MIMES = new Set([
   'image/jpeg',
   'image/png',
@@ -176,7 +176,7 @@ export class ClientsController {
       ) => {
         const ext = path.extname(file?.originalname || '').toLowerCase();
         if (!ALLOWED_IMPORT_EXTENSIONS.has(ext)) {
-          return cb(new BadRequestException('Only .csv, .xlsx, and .xls files are allowed'), false);
+          return cb(new BadRequestException('Only .csv and .xlsx files are allowed'), false);
         }
         cb(null, true);
       },

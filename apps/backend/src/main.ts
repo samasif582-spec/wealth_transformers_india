@@ -160,7 +160,7 @@ async function bootstrap(): Promise<void> {
   await app.listen(port, '0.0.0.0');
   const server = app.getHttpServer();
   server.headersTimeout = 15_000;
-  server.requestTimeout = 30_000;
+  server.requestTimeout = 120_000;
   server.keepAliveTimeout = 61_000;
   console.warn(`🚀 Backend running on http://localhost:${port}/api/v1`);
   console.warn(`📋 Environment: ${nodeEnv}`);
@@ -168,6 +168,10 @@ async function bootstrap(): Promise<void> {
 
 process.on('unhandledRejection', (reason: unknown) => {
   console.error('Unhandled Promise Rejection (prevented crash):', reason);
+});
+
+process.on('uncaughtException', (err: Error) => {
+  console.error('Uncaught Exception:', err);
 });
 
 if (process.env.NODE_ENV !== 'test' && !process.env.JEST_WORKER_ID) {
