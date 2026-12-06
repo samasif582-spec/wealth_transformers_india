@@ -107,6 +107,19 @@ describe('AuthController', () => {
     expect(res).toEqual({ success: true });
   });
 
+  it('should reject cross-site Origin mismatch on refresh and logout (CSRF defense)', async () => {
+    const evilReq = {
+      headers: {
+        cookie: 'wt_refresh_token=cookie.refresh.token',
+        origin: 'https://evil.example.com',
+      },
+    } as any;
+    const resMock = { cookie: jest.fn(), clearCookie: jest.fn() } as any;
+
+    await expect(controller.refresh(evilReq, resMock, {})).rejects.toThrow(/CSRF/);
+    await expect(controller.logout(mockUserPayload, evilReq, resMock, {})).rejects.toThrow(/CSRF/);
+  });
+
   it('should call authService.getMe', async () => {
     const res = await controller.getMe(mockUserPayload);
 

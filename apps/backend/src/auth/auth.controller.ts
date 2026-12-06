@@ -8,6 +8,7 @@ import {
   Req,
   Res,
   UnauthorizedException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { CookieOptions, Request, Response } from 'express';
 import { Public } from '../common/decorators/public.decorator';
@@ -42,6 +43,64 @@ function extractCookie(req: Request, name: string): string | undefined {
     }
   }
   return undefined;
+}
+
+function getAllowedOrigins(): Set<string> {
+  const origins = new Set<string>();
+  const rawList = [
+    process.env.FRONTEND_URL || '',
+    process.env.CORS_ORIGINS || '',
+  ]
+    .join(',')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const candidate of rawList) {
+    try {
+      origins.add(new URL(candidate).origin);
+    } catch {
+      // ignore malformed URL
+    }
+  }
+
+  if (process.env.NODE_ENV !== 'production') {
+    origins.add('http://localhost:5173');
+    origins.add('http://127.0.0.1:5173');
+    origins.add('http://localhost:3000');
+    origins.add('http://127.0.0.1:3000');
+  }
+  return origins;
+}
+
+function assertAllowedOrigin(req: Request, usingCookie: boolean): void {
+  const originHeader = typeof req.headers?.origin === 'string' ? req.headers.origin.trim() : '';
+  const refererHeader = typeof req.headers?.referer === 'string' ? req.headers.referer.trim() : '';
+  const isProd = process.env.NODE_ENV === 'production';
+
+  if (!originHeader && !refererHeader) {
+    if (isProd && usingCookie) {
+      throw new ForbiddenException('Missing Origin/Referer header on cookie-authenticated request');
+    }
+    return;
+  }
+
+  const allowed = getAllowedOrigins();
+  if (allowed.size === 0 && !isProd) {
+    return;
+  }
+
+  const candidate = originHeader || refererHeader;
+  let parsedOrigin = '';
+  try {
+    parsedOrigin = new URL(candidate).origin;
+  } catch {
+    throw new ForbiddenException('Invalid Origin/Referer header');
+  }
+
+  if (!allowed.has(parsedOrigin)) {
+    throw new ForbiddenException(`Origin "${parsedOrigin}" is not in the CSRF allowlist`);
+  }
 }
 
 function getRefreshCookieOptions(): CookieOptions {
@@ -83,7 +142,9 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
     @Body() dto?: RefreshTokenDto,
   ): Promise<Omit<TokenPair, 'refreshToken'>> {
-    const refreshToken = extractCookie(req, REFRESH_COOKIE_NAME) || dto?.refreshToken;
+    const cookieToken = extractCookie(req, REFRESH_COOKIE_NAME);
+    assertAllowedOrigin(req, Boolean(cookieToken));
+    const refreshToken = cookieToken || dto?.refreshToken;
     if (!refreshToken) {
       throw new UnauthorizedException('Refresh token is required');
     }
@@ -101,7 +162,9 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
     @Body() body?: { refreshToken?: string },
   ): Promise<{ success: boolean }> {
-    const refreshToken = extractCookie(req, REFRESH_COOKIE_NAME) || body?.refreshToken;
+    const cookieToken = extractCookie(req, REFRESH_COOKIE_NAME);
+    assertAllowedOrigin(req, Boolean(cookieToken));
+    const refreshToken = cookieToken || body?.refreshToken;
     const { maxAge: _m, ...clearOptions } = getRefreshCookieOptions();
     res.clearCookie(REFRESH_COOKIE_NAME, clearOptions);
     return this.authService.logout(user.sub, user.jti, refreshToken);

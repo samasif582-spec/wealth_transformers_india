@@ -64,10 +64,12 @@ CREATE INDEX IF NOT EXISTS "chat_messages_custom_dir_created_idx"
   ON "chat_messages" ("direction", "created_at")
   WHERE "type" = 'custom';
 
--- 6. Webhook events: drop unused/overlapping indexes
+-- 6. Webhook events: drop unused indexes (keep webhook_events_expires_at_idx partial index for TTL cleanup)
 DROP INDEX IF EXISTS "webhook_events_meta_message_id_idx";
 DROP INDEX IF EXISTS "webhook_events_received_at_idx";
-DROP INDEX IF EXISTS "webhook_events_expires_at_idx";
+CREATE INDEX IF NOT EXISTS "webhook_events_expires_at_idx"
+  ON "webhook_events" ("expires_at")
+  WHERE "processing_status" = 'PROCESSED';
 
 -- 7. Audit logs: composite filter + created_at DESC indexes; drop unused ip_address index
 CREATE INDEX IF NOT EXISTS "audit_logs_actor_id_created_at_idx"

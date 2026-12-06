@@ -74,10 +74,22 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       isAuthenticated: true,
     }),
   hydrateSession: async () => {
+    let legacyRefreshToken: string | undefined;
     try {
-      window.localStorage.removeItem('wt_auth_session');
+      const rawLegacy = window.localStorage.getItem('wt_auth_session');
+      if (rawLegacy) {
+        const parsed = JSON.parse(rawLegacy) as { state?: { refreshToken?: string } };
+        if (typeof parsed?.state?.refreshToken === 'string' && parsed.state.refreshToken.trim()) {
+          legacyRefreshToken = parsed.state.refreshToken.trim();
+        }
+        window.localStorage.removeItem('wt_auth_session');
+      }
     } catch {
-      // ignore
+      try {
+        window.localStorage.removeItem('wt_auth_session');
+      } catch {
+        // ignore
+      }
     }
     if (get().isAuthenticated && get().accessToken) {
       set({ isHydrating: false });
@@ -87,7 +99,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       const baseUrl = getApiBaseUrl();
       const { data } = await axios.post<{ accessToken: string }>(
         `${baseUrl}/auth/refresh`,
-        {},
+        legacyRefreshToken ? { refreshToken: legacyRefreshToken } : {},
         { withCredentials: true, timeout: 10000 },
       );
       const { data: user } = await axios.get<User>(`${baseUrl}/auth/me`, {
