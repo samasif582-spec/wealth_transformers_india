@@ -3,10 +3,18 @@ import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
 import { isPrivateInternalRedisHost } from '../queue/queue.constants';
 
+export interface CacheMetricsSnapshot {
+  hits: number;
+  misses: number;
+  hitRate: number;
+}
+
 @Injectable()
 export class RedisService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RedisService.name);
   private client: Redis;
+  private cacheHits = 0;
+  private cacheMisses = 0;
 
   constructor(private readonly config: ConfigService) {
     const isProd = this.config.get<string>('NODE_ENV') === 'production';
@@ -182,6 +190,92 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       return this.client.set(key, value, 'EX', duration);
     }
     return this.client.set(key, value);
+  }
+
+  // ─── Workstream 2: Cache-Aside Helpers (Non-Sensitive Aggregates Only) ──────
+  getCacheMetrics(): CacheMetricsSnapshot {
+    const total = this.cacheHits + this.cacheMisses;
+    return {
+      hits: this.cacheHits,
+      misses: this.cacheMisses,
+      hitRate: total > 0 ? Math.round((this.cacheHits / total) * 10000) / 100 : 0,
+    };
+  }
+
+  /**
+   * Read-through cache-aside helper for non-sensitive aggregates only.
+   * Enforces `wt:cache:*` namespace and bounded positive TTL (no immortal keys).
+   */
+  async getOrSetCache<T>(
+    key: string,
+    ttlSeconds: number,
+    loader: () => Promise<T>,
+  ): Promise<T> {
+    if (!key.startsWith('wt:cache:')) {
+      throw new Error(`Cache key "${key}" must use the wt:cache:* namespace`);
+    }
+    if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0) {
+      throw new Error(`Cache key "${key}" must specify a bounded positive TTL`);
+    }
+
+    try {
+      const cached = await this.client.get(key);
+      if (cached !== null) {
+        this.cacheHits++;
+        this.logger.debug(`Cache HIT ${key}`);
+        return JSON.parse(cached) as T;
+      }
+    } catch (err: any) {
+      this.logger.debug(`Cache GET fallback for ${key}: ${err?.message || 'error'}`);
+    }
+
+    this.cacheMisses++;
+    this.logger.debug(`Cache MISS ${key}`);
+    const fresh = await loader();
+
+    try {
+      await this.client.set(key, JSON.stringify(fresh), 'EX', Math.floor(ttlSeconds));
+    } catch (err: any) {
+      this.logger.debug(`Cache SET skipped for ${key}: ${err?.message || 'error'}`);
+    }
+
+    return fresh;
+  }
+
+  async invalidateCache(...keys: string[]): Promise<void> {
+    const validKeys = keys.filter((k) => k.startsWith('wt:cache:'));
+    if (validKeys.length === 0) return;
+    try {
+      await this.client.del(...validKeys);
+      this.logger.debug(`Cache INVALIDATE ${validKeys.join(', ')}`);
+    } catch (err: any) {
+      this.logger.debug(`Cache INVALIDATE skipped: ${err?.message || 'error'}`);
+    }
+  }
+
+  async invalidateCachePrefix(prefix: string): Promise<void> {
+    if (!prefix.startsWith('wt:cache:')) {
+      throw new Error(`Cache prefix "${prefix}" must use the wt:cache:* namespace`);
+    }
+    try {
+      let cursor = '0';
+      do {
+        const [nextCursor, keys] = await this.client.scan(
+          cursor,
+          'MATCH',
+          `${prefix}*`,
+          'COUNT',
+          100,
+        );
+        cursor = nextCursor;
+        if (keys.length > 0) {
+          await this.client.del(...keys);
+          this.logger.debug(`Cache INVALIDATE prefix=${prefix} count=${keys.length}`);
+        }
+      } while (cursor !== '0');
+    } catch (err: any) {
+      this.logger.debug(`Cache prefix INVALIDATE skipped for ${prefix}: ${err?.message || 'error'}`);
+    }
   }
 
   async del(key: string): Promise<number> {

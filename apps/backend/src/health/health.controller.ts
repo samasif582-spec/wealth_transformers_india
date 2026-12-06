@@ -1,7 +1,8 @@
-import { Controller, Get, HttpCode, HttpStatus } from '@nestjs/common';
+import { Controller, Get, HttpCode, HttpStatus, Optional } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
 import { Public } from '../common/decorators/public.decorator';
 import { PrismaService } from '../prisma/prisma.service';
+import { CacheMetricsSnapshot, RedisService } from '../redis/redis.service';
 
 interface HealthResponse {
   service: string;
@@ -9,13 +10,17 @@ interface HealthResponse {
   status: 'healthy' | 'degraded';
   database: { status: 'ok' | 'error'; latency_ms: number };
   redis: { status: 'ok' | 'error' };
+  cacheMetrics?: CacheMetricsSnapshot;
   timestamp: string;
 }
 
 @SkipThrottle()
 @Controller('health')
 export class HealthController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly redis?: RedisService,
+  ) {}
 
   @Public()
   @Get()
@@ -38,6 +43,7 @@ export class HealthController {
       status: dbStatus === 'ok' ? 'healthy' : 'degraded',
       database: { status: dbStatus, latency_ms: latency },
       redis: { status: 'ok' },
+      ...(this.redis ? { cacheMetrics: this.redis.getCacheMetrics() } : {}),
       timestamp: new Date().toISOString(),
     };
   }

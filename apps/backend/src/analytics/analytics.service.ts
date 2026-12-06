@@ -1,5 +1,6 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { RedisService } from '../redis/redis.service';
 
 /**
  * Formats a list of message logs into Recharts-compatible daily time-series data.
@@ -125,18 +126,34 @@ export function generateCampaignsCsv(rows: Array<{
 
 @Injectable()
 export class AnalyticsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly redis?: RedisService,
+  ) {}
 
+  /**
+   * Non-sensitive daily delivery & cost aggregates (ZERO PII).
+   * Cache key: wt:cache:analytics:timeseries:<daysCount>:<campaignId|'all'> | TTL: 30s
+   * Invalidated on: retryFailedLog, retryAllFailedLogs, CampaignWorker dispatch, WebhooksService status transitions.
+   */
   async getTimeSeries(startDate: Date, daysCount = 7, campaignId?: string) {
-    const where: any = { dispatchedAt: { gte: startDate } };
-    if (campaignId) where.campaignId = campaignId;
+    const cacheKey = `wt:cache:analytics:timeseries:${daysCount}:${campaignId || 'all'}`;
+    const loader = async () => {
+      const where: any = { dispatchedAt: { gte: startDate } };
+      if (campaignId) where.campaignId = campaignId;
 
-    const logs = await this.prisma.messageLog.findMany({
-      where,
-      select: { dispatchedAt: true, deliveryStatus: true, costInr: true },
-    });
+      const logs = await this.prisma.messageLog.findMany({
+        where,
+        select: { dispatchedAt: true, deliveryStatus: true, costInr: true },
+      });
 
-    return buildRechartsTimeSeries(logs as any, startDate, daysCount);
+      return buildRechartsTimeSeries(logs as any, startDate, daysCount);
+    };
+
+    if (!this.redis) {
+      return loader();
+    }
+    return this.redis.getOrSetCache(cacheKey, 30, loader);
   }
 
   async exportCampaignCsv(campaignId: string): Promise<string> {
@@ -196,50 +213,62 @@ export class AnalyticsService {
     });
   }
 
+  /**
+   * Non-sensitive queue & webhook processing status counts (ZERO PII).
+   * Cache key: wt:cache:analytics:queue-stats | TTL: 15s
+   * Invalidated on: retryFailedLog, retryAllFailedLogs, CampaignWorker dispatch, WebhooksService status transitions.
+   */
   async getQueueStats() {
-    const [statusGroups, webhookGroups] = await Promise.all([
-      this.prisma.messageLog.groupBy({
-        by: ['deliveryStatus'],
-        _count: true,
-      }),
-      this.prisma.webhookEvent.groupBy({
-        by: ['processingStatus'],
-        _count: true,
-      }),
-    ]);
+    const loader = async () => {
+      const [statusGroups, webhookGroups] = await Promise.all([
+        this.prisma.messageLog.groupBy({
+          by: ['deliveryStatus'],
+          _count: true,
+        }),
+        this.prisma.webhookEvent.groupBy({
+          by: ['processingStatus'],
+          _count: true,
+        }),
+      ]);
 
-    const messageStatusMap: Record<string, number> = {
-      QUEUED: 0,
-      SENT: 0,
-      DELIVERED: 0,
-      READ: 0,
-      FAILED: 0,
-      UNDELIVERABLE: 0,
-    };
-    statusGroups.forEach((g) => {
-      messageStatusMap[g.deliveryStatus] = g._count;
-    });
+      const messageStatusMap: Record<string, number> = {
+        QUEUED: 0,
+        SENT: 0,
+        DELIVERED: 0,
+        READ: 0,
+        FAILED: 0,
+        UNDELIVERABLE: 0,
+      };
+      statusGroups.forEach((g) => {
+        messageStatusMap[g.deliveryStatus] = g._count;
+      });
 
-    const webhookStatusMap: Record<string, number> = {
-      PENDING: 0,
-      PROCESSED: 0,
-      FAILED: 0,
-    };
-    webhookGroups.forEach((g) => {
-      webhookStatusMap[g.processingStatus] = g._count;
-    });
+      const webhookStatusMap: Record<string, number> = {
+        PENDING: 0,
+        PROCESSED: 0,
+        FAILED: 0,
+      };
+      webhookGroups.forEach((g) => {
+        webhookStatusMap[g.processingStatus] = g._count;
+      });
 
-    return {
-      messages: messageStatusMap,
-      webhooks: webhookStatusMap,
+      return {
+        messages: messageStatusMap,
+        webhooks: webhookStatusMap,
+      };
     };
+
+    if (!this.redis) {
+      return loader();
+    }
+    return this.redis.getOrSetCache('wt:cache:analytics:queue-stats', 15, loader);
   }
 
   async retryFailedLog(id: string) {
     const log = await this.prisma.messageLog.findUnique({ where: { id } });
     if (!log) throw new NotFoundException(`Message log ${id} not found`);
 
-    return this.prisma.messageLog.update({
+    const updated = await this.prisma.messageLog.update({
       where: { id },
       data: {
         deliveryStatus: 'QUEUED',
@@ -248,10 +277,12 @@ export class AnalyticsService {
         retryCount: { increment: 1 },
       },
     });
+    await this.redis?.invalidateCachePrefix('wt:cache:analytics:');
+    return updated;
   }
 
   async retryAllFailedLogs() {
-    return this.prisma.messageLog.updateMany({
+    const res = await this.prisma.messageLog.updateMany({
       where: { deliveryStatus: { in: ['FAILED', 'UNDELIVERABLE'] } },
       data: {
         deliveryStatus: 'QUEUED',
@@ -259,5 +290,7 @@ export class AnalyticsService {
         errorCode: null,
       },
     });
+    await this.redis?.invalidateCachePrefix('wt:cache:analytics:');
+    return res;
   }
 }

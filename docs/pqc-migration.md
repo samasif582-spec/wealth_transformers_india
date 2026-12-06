@@ -41,15 +41,15 @@ Measured locally on Node.js (`v22.18.0`) using `@noble/post-quantum@0.7.1`:
 | **BYTEA Row Growth** | ~15–20 B plaintext | **1,718 B** JSON envelope (~1.72 KB overhead + plaintext) | ~3.5 KB per row when 2 PII fields are encrypted; ~1.7 KB for short fields |
 | **JWT Sign** | **0.732 ms/op** | **11.330 ms/op** | Only on login & 15m/60m token refresh |
 | **JWT Verify** | **0.083 ms/op** | **2.771 ms/op** | ~2.7 ms per authenticated API call |
-| **JWT Token Size** | **521 B** | **4,705 B** (~4.6 KB) | **Header/SSE Impact:** 4.7 KB exceeds default 4 KB proxy/header limits; configure Nginx `large_client_header_buffers 4 16k;` and replace SSE `?token=` query strings with short-lived opaque 256-bit tickets before enabling `PQC_HYBRID_JWT_ENABLED=true` at scale |
+| **JWT Token Size** | **521 B** | **4,705 B** (~4.6 KB) | **Header/SSE Impact:** 4.7 KB exceeds default 4 KB proxy/header limits; apply `large_client_header_buffers 4 16k;` on TLS-terminating Nginx/edge and replace SSE `?token=` query-param JWTs with short-lived single-use opaque tickets (256-bit CSPRNG, single redemption, ~60s TTL) **before** enabling `PQC_HYBRID_JWT_ENABLED=true`. Also note: if authenticated QPS grows >10x, re-benchmark `ML-DSA-65` verify (~2.77 ms) and consider short-TTL caching of `(kid, sha256(token))` verification results (do not cache unverified tokens). |
 
 ---
 
 ## 3. Feature-Flag Rollout Order & Dual-Verify Windows
 
-1. **RS256 Rotation Cleanup (Reminder — `2026-12-12`):**
+1. **RS256 Rotation Cleanup (Calendar-Critical — `2026-12-12`):**
    - `wt-rs256-v2` was deployed on **`2026-12-05`**.
-   - On **`2026-12-12`** (+7 days = 1 full `JWT_REFRESH_TOKEN_TTL`), remove `JWT_PUBLIC_KEY_PREV` and `JWT_KEY_ID_PREV` (`wt-rs256-v1`) from Render Environment Variables and restart `wt-backend`.
+   - On **`2026-12-12`** (+7 days = 1 full `JWT_REFRESH_TOKEN_TTL`), remove `JWT_PUBLIC_KEY_PREV` and `JWT_KEY_ID_PREV` (`wt-rs256-v1`) from Render Environment Variables, restart `wt-backend`, and record the revocation in `docs/secret-rotation.md`.
 2. **Step 1 — Schema & Migrations (`prisma migrate deploy`):**
    - Already wired into `apps/backend/Dockerfile.prod` `CMD`. Deploy migrations `202612060001_phase3_pqc_column_encryption` and `202612060002_ws1_query_indexes`.
 3. **Step 2 — Provision KEM & Blind-Index Keys + Enable Column Encryption:**
@@ -69,6 +69,7 @@ Measured locally on Node.js (`v22.18.0`) using `@noble/post-quantum@0.7.1`:
    -- Expect total_clients = indexed_clients and clients_whatsapp_number_hash_key intact
    ```
 5. **Step 4 — Enable Hybrid JWTs (`PQC_HYBRID_JWT_ENABLED=true`):**
+   - **Hard Prerequisites:** (a) Set `FRONTEND_URL` / `CORS_ORIGINS` in Render env (CSRF allowlist fails closed with `403` if empty in production); (b) configure `large_client_header_buffers 4 16k;` on TLS termination and replace SSE `?token=` JWTs with 256-bit single-use opaque tickets (~60s TTL).
    - Set `PQC_SIG_*` keys and `PQC_HYBRID_JWT_ENABLED=true`. `AuthService` and `JwtAuthGuard` dual-verify both `RS256` and `Ed25519+ML-DSA-65` for 7 days (`604800s`) so existing sessions migrate seamlessly.
 
 ---

@@ -10,6 +10,7 @@ import {
   normalizeAutoReplyConfig,
 } from '../chat/auto-reply.config';
 import { MetaMessagesAdapter } from '../templates/meta-messages.adapter';
+import { RedisService } from '../redis/redis.service';
 import * as crypto from 'crypto';
 import { DeliveryStatus, ConsentStatus, ConsentSource } from '@prisma/client';
 
@@ -61,6 +62,7 @@ export class WebhooksService {
     @Optional() private readonly chatEvents?: ChatEventsService,
     @Optional() private readonly settingsService?: SettingsService,
     @Optional() private readonly metaAdapter?: MetaMessagesAdapter,
+    @Optional() private readonly redis?: RedisService,
   ) {}
 
   private async acquireWebhookSlot(): Promise<void> {
@@ -192,6 +194,7 @@ export class WebhooksService {
         wamid,
         status: incomingStatus,
       });
+      await this.redis?.invalidateCachePrefix('wt:cache:analytics:');
     }
   }
 

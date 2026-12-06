@@ -136,6 +136,8 @@ export class ConsentService {
       communicationConsent: status,
     });
 
+    await this.redis?.invalidateCache('wt:cache:clients:stats');
+
     return consentRecord;
   }
 

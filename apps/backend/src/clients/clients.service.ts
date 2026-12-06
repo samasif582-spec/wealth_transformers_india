@@ -388,6 +388,8 @@ export class ClientsService implements OnModuleInit {
       afterState: { id: client.id, phone: client.whatsappNumber, name: client.fullName },
     });
 
+    await this.redis?.invalidateCache('wt:cache:clients:stats');
+
     return client;
   }
 
@@ -479,6 +481,8 @@ export class ClientsService implements OnModuleInit {
       afterState: { id, fullName: updated.fullName, phone: updated.whatsappNumber },
     });
 
+    await this.redis?.invalidateCache('wt:cache:clients:stats');
+
     return updated;
   }
 
@@ -504,6 +508,8 @@ export class ClientsService implements OnModuleInit {
       resourceId: id,
       metadata: { action: 'SOFT_DELETE' },
     });
+
+    await this.redis?.invalidateCache('wt:cache:clients:stats');
 
     return updated;
   }
@@ -533,6 +539,8 @@ export class ClientsService implements OnModuleInit {
       resourceId: id,
       metadata: { action: 'RESTORE_CLIENT' },
     });
+
+    await this.redis?.invalidateCache('wt:cache:clients:stats');
 
     return restored;
   }
@@ -674,42 +682,55 @@ export class ClientsService implements OnModuleInit {
     return { jobId: String(job.id) };
   }
 
+  /**
+   * Non-sensitive client tier & consent aggregates (ZERO PII).
+   * Cache key: wt:cache:clients:stats | TTL: 60s
+   * Invalidated on: ClientsService (create, update, softDelete, restore, bulkDelete)
+   *                 and ConsentService (recordManualConsent, handleInboundOptOut, optIn, optOut).
+   */
   async getStats() {
-    const [byConsent, byCategory] = await Promise.all([
-      this.prisma.client.groupBy({
-        by: ['communicationConsent'],
-        where: { deletedAt: null },
-        _count: { _all: true },
-      }),
-      this.prisma.client.groupBy({
-        by: ['categoryTier'],
-        where: { deletedAt: null },
-        _count: { _all: true },
-      }),
-    ]);
+    const loader = async () => {
+      const [byConsent, byCategory] = await Promise.all([
+        this.prisma.client.groupBy({
+          by: ['communicationConsent'],
+          where: { deletedAt: null },
+          _count: { _all: true },
+        }),
+        this.prisma.client.groupBy({
+          by: ['categoryTier'],
+          where: { deletedAt: null },
+          _count: { _all: true },
+        }),
+      ]);
 
-    const consentMap = new Map(
-      byConsent.map((r) => [r.communicationConsent, r._count._all]),
-    );
-    const optedIn = consentMap.get(ConsentStatus.OPTED_IN) ?? 0;
-    const optedOut = consentMap.get(ConsentStatus.OPTED_OUT) ?? 0;
-    const pending = consentMap.get(ConsentStatus.PENDING) ?? 0;
-    const total = optedIn + optedOut + pending;
+      const consentMap = new Map(
+        byConsent.map((r) => [r.communicationConsent, r._count._all]),
+      );
+      const optedIn = consentMap.get(ConsentStatus.OPTED_IN) ?? 0;
+      const optedOut = consentMap.get(ConsentStatus.OPTED_OUT) ?? 0;
+      const pending = consentMap.get(ConsentStatus.PENDING) ?? 0;
+      const total = optedIn + optedOut + pending;
 
-    return {
-      total,
-      optedIn,
-      optedOut,
-      pending,
-      byConsent: byConsent.map((r) => ({
-        status: r.communicationConsent,
-        count: r._count._all,
-      })),
-      byCategory: byCategory.map((r) => ({
-        tier: r.categoryTier,
-        count: r._count._all,
-      })),
+      return {
+        total,
+        optedIn,
+        optedOut,
+        pending,
+        byConsent: byConsent.map((r) => ({
+          status: r.communicationConsent,
+          count: r._count._all,
+        })),
+        byCategory: byCategory.map((r) => ({
+          tier: r.categoryTier,
+          count: r._count._all,
+        })),
+      };
     };
+
+    if (!this.redis) {
+      return loader();
+    }
+    return this.redis.getOrSetCache('wt:cache:clients:stats', 60, loader);
   }
 
   async getChatList(query: {
@@ -1182,6 +1203,7 @@ export class ClientsService implements OnModuleInit {
       where: { id: { in: ids }, deletedAt: null },
       data: { deletedAt: new Date() },
     });
+    await this.redis?.invalidateCache('wt:cache:clients:stats');
     return { deleted: res.count };
   }
 }

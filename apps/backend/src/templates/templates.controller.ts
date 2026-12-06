@@ -61,6 +61,13 @@ export class TemplatesController {
     return this.templatesService.findAll(filters);
   }
 
+  @Get('counts')
+  @Roles(UserRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  getCounts() {
+    return this.templatesService.getStatusCounts();
+  }
+
   @Get(':id/header-image')
   @Public()
   async getHeaderImage(

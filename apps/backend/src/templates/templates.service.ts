@@ -5,8 +5,10 @@ import {
   BadRequestException,
   ForbiddenException,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { RedisService } from '../redis/redis.service';
 import { QualityRating, TemplateCategory, TemplateStatus } from '@prisma/client';
 import { CreateTemplateDto } from './dto/create-template.dto';
 import { CreateTemplateVersionDto } from './dto/create-template-version.dto';
@@ -102,6 +104,7 @@ export class TemplatesService implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     private readonly metaAdapter: MetaTemplatesAdapter,
+    @Optional() private readonly redis?: RedisService,
   ) {}
 
   async syncTemplateToEmulator(
@@ -338,6 +341,7 @@ export class TemplatesService implements OnModuleInit {
       },
     });
 
+    await this.redis?.invalidateCache('wt:cache:templates:counts');
     this.logger.log(`Created template ${template.name} (ID: ${template.id}) in DRAFT status`);
     return template;
   }
@@ -543,6 +547,7 @@ export class TemplatesService implements OnModuleInit {
       );
     }
 
+    await this.redis?.invalidateCache('wt:cache:templates:counts');
     this.logger.log(`Approved template ${template.name} (ID: ${id})`);
     return { status: TemplateStatus.APPROVED };
   }
@@ -577,6 +582,7 @@ export class TemplatesService implements OnModuleInit {
       });
     }
 
+    await this.redis?.invalidateCache('wt:cache:templates:counts');
     this.logger.log(`Rejected template ${template.name} (ID: ${id}): ${reason}`);
     return { status: TemplateStatus.REJECTED };
   }
@@ -802,6 +808,38 @@ export class TemplatesService implements OnModuleInit {
   }
 
   /**
+   * Non-sensitive template status & category counts (ZERO PII).
+   * Cache key: wt:cache:templates:counts | TTL: 120s
+   * Invalidated on: create, approve, reject, archive, syncWabaTemplates.
+   */
+  async getStatusCounts() {
+    const loader = async () => {
+      const [byStatus, byCategory] = await Promise.all([
+        this.prisma.messageTemplate.groupBy({
+          by: ['status'],
+          where: { deletedAt: null },
+          _count: { _all: true },
+        }),
+        this.prisma.messageTemplate.groupBy({
+          by: ['category'],
+          where: { deletedAt: null },
+          _count: { _all: true },
+        }),
+      ]);
+
+      return {
+        byStatus: byStatus.map((r) => ({ status: r.status, count: r._count._all })),
+        byCategory: byCategory.map((r) => ({ category: r.category, count: r._count._all })),
+      };
+    };
+
+    if (!this.redis) {
+      return loader();
+    }
+    return this.redis.getOrSetCache('wt:cache:templates:counts', 120, loader);
+  }
+
+  /**
    * Soft-deletes a template.
    */
   async archive(id: string): Promise<{ archived: boolean }> {
@@ -810,6 +848,7 @@ export class TemplatesService implements OnModuleInit {
       where: { id },
       data: { deletedAt: new Date() },
     });
+    await this.redis?.invalidateCache('wt:cache:templates:counts');
     return { archived: true };
   }
 
@@ -875,6 +914,8 @@ export class TemplatesService implements OnModuleInit {
         createdCount++;
       }
     }
+
+    await this.redis?.invalidateCache('wt:cache:templates:counts');
 
     return {
       syncedCount: wabaList.length,

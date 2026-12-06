@@ -373,6 +373,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
       if (campaignId) {
         await this.checkAndUpdateCampaignCompletion(campaignId);
       }
+      await this.redis?.invalidateCachePrefix('wt:cache:analytics:');
 
       return {
         status: 'SENT',
