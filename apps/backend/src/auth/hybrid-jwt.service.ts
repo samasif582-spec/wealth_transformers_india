@@ -227,6 +227,7 @@ export class HybridJwtService {
   }
 
   verify(token: string): HybridJwtPayload {
+    const startMs = performance.now();
     if (typeof token !== 'string' || token.length > MAX_JWT_LENGTH) {
       throw new Error('Token exceeds maximum allowed length');
     }
@@ -285,6 +286,9 @@ export class HybridJwtService {
     if (payload.use !== undefined && payload.use !== 'access' && payload.use !== 'refresh') {
       throw new Error('Invalid hybrid JWT use claim');
     }
+    this.logger.debug(
+      `Hybrid JWT verified (kid=${kid}, durationMs=${(performance.now() - startMs).toFixed(2)})`,
+    );
     return payload;
   }
 }

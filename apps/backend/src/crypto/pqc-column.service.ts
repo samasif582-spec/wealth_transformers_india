@@ -227,8 +227,12 @@ export class PqcColumnService {
       }
       return null;
     }
+    const startMs = performance.now();
     const aad = this.buildColumnAad(table, rowId, column);
     const envelope = hybridEncapsulate(this.activePubKeys, plaintext, aad);
+    this.logger.debug(
+      `PQC column envelope encapsulated (table=${table}, kid=${envelope.kid}, durationMs=${(performance.now() - startMs).toFixed(2)})`,
+    );
     return {
       ciphertext: Buffer.from(JSON.stringify(envelope), 'utf8'),
       kid: envelope.kid,
@@ -241,6 +245,7 @@ export class PqcColumnService {
     rowId: string,
     column?: string,
   ): string {
+    const startMs = performance.now();
     const rawJson = Buffer.from(ciphertextBytes).toString('utf8');
     const envelope = safeJsonParse<HybridEncryptedEnvelope>(rawJson);
     if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
@@ -251,6 +256,10 @@ export class PqcColumnService {
       throw new Error(`No KEM private key loaded for kid "${envelope.kid}" (fail-closed)`);
     }
     const aad = this.buildColumnAad(table, rowId, column);
-    return hybridDecrypt(envelope, privKeys, aad).toString('utf8');
+    const plaintext = hybridDecrypt(envelope, privKeys, aad).toString('utf8');
+    this.logger.debug(
+      `PQC column envelope decrypted (table=${table}, kid=${envelope.kid}, durationMs=${(performance.now() - startMs).toFixed(2)})`,
+    );
+    return plaintext;
   }
 }

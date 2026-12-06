@@ -1,7 +1,10 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { APP_GUARD, APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
+import { LoggerModule } from 'nestjs-pino';
+import { randomUUID } from 'crypto';
+import type { NextFunction, Request, Response } from 'express';
 
 import { PrismaModule } from './prisma/prisma.module';
 import { RedisModule } from './redis/redis.module';
@@ -27,6 +30,8 @@ import { GlobalExceptionFilter } from './common/filters/global-exception.filter'
 import { AuditInterceptor } from './common/interceptors/audit.interceptor';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
 import { RolesGuard } from './auth/guards/roles.guard';
+import { buildPinoHttpConfig } from './common/logging/pino-config';
+import { runWithRequestContext } from './common/logging/request-context';
 
 @Module({
   imports: [
@@ -35,6 +40,11 @@ import { RolesGuard } from './auth/guards/roles.guard';
       isGlobal: true,
       expandVariables: true,
       envFilePath: ['.env.local', '.env'],
+    }),
+
+    // ── Structured logging (Pino) ───────────────────────────────────────────
+    LoggerModule.forRootAsync({
+      useFactory: () => buildPinoHttpConfig(),
     }),
 
     // ── Rate limiting ───────────────────────────────────────────────────────
@@ -101,4 +111,31 @@ import { RolesGuard } from './auth/guards/roles.guard';
     },
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer
+      .apply((req: Request, _res: Response, next: NextFunction) => {
+        const reqWithMeta = req as Request & {
+          id?: string;
+          __startTime?: number;
+          user?: { id?: string; sub?: string };
+        };
+        reqWithMeta.__startTime = Date.now();
+        const headerReqId = req.headers['x-request-id'];
+        const reqId =
+          (typeof reqWithMeta.id === 'string' && reqWithMeta.id.trim().length > 0
+            ? reqWithMeta.id.trim()
+            : undefined) ??
+          (typeof headerReqId === 'string' && headerReqId.trim().length > 0
+            ? headerReqId.trim()
+            : undefined) ??
+          randomUUID();
+        if (!reqWithMeta.id) {
+          reqWithMeta.id = reqId;
+        }
+        const userId = reqWithMeta.user?.id ?? reqWithMeta.user?.sub;
+        runWithRequestContext({ reqId, userId }, () => next());
+      })
+      .forRoutes('*');
+  }
+}

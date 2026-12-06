@@ -55,6 +55,7 @@ export class WebhooksService implements OnModuleInit, OnModuleDestroy {
   private static readonly MAX_CONCURRENT_WEBHOOKS = 10;
   private activeWebhooks = 0;
   private readonly webhookWaitQueue: Array<() => void> = [];
+  private readonly drainWaiters: Array<() => void> = [];
   private retentionTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -120,7 +121,51 @@ export class WebhooksService implements OnModuleInit, OnModuleDestroy {
   private releaseWebhookSlot(): void {
     this.activeWebhooks = Math.max(0, this.activeWebhooks - 1);
     const next = this.webhookWaitQueue.shift();
-    if (next) next();
+    if (next) {
+      next();
+      return;
+    }
+    if (this.activeWebhooks === 0 && this.drainWaiters.length > 0) {
+      while (this.drainWaiters.length > 0) {
+        const waiter = this.drainWaiters.shift();
+        waiter?.();
+      }
+    }
+  }
+
+  /**
+   * Returns the current count of active and queued in-flight webhook jobs.
+   */
+  getInFlightCount(): number {
+    return this.activeWebhooks + this.webhookWaitQueue.length;
+  }
+
+  /**
+   * Waits until all in-flight webhooks drain or the bounded timeout expires.
+   */
+  async waitForInFlight(timeoutMs = 5000): Promise<{ drained: boolean; remaining: number }> {
+    if (this.getInFlightCount() === 0) {
+      return { drained: true, remaining: 0 };
+    }
+
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const idx = this.drainWaiters.indexOf(onDrained);
+        if (idx !== -1) this.drainWaiters.splice(idx, 1);
+        resolve();
+      };
+      const onDrained = () => finish();
+      const timer = setTimeout(finish, timeoutMs);
+      timer.unref?.();
+      this.drainWaiters.push(onDrained);
+    });
+
+    const remaining = this.getInFlightCount();
+    return { drained: remaining === 0, remaining };
   }
 
   /**

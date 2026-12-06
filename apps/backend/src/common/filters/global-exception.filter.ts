@@ -9,6 +9,7 @@ import {
 import { Request, Response } from 'express';
 import * as Sentry from '@sentry/node';
 import { mapPrismaError } from '../utils/prisma-error.mapper';
+import { getRequestContext } from '../logging/request-context';
 
 interface ErrorResponse {
   statusCode: number;
@@ -54,8 +55,14 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         message = mapped.message;
         error = mapped.error;
       } else {
-        // Capture unknown errors to Sentry
-        Sentry.captureException(exception);
+        // Capture unknown errors to Sentry with request correlation tag
+        const reqId = getRequestContext()?.reqId;
+        Sentry.withScope((scope) => {
+          if (reqId) {
+            scope.setTag('reqId', reqId);
+          }
+          Sentry.captureException(exception);
+        });
         this.logger.error(
           `Unhandled exception: ${exception.message}`,
           exception.stack,

@@ -10,7 +10,9 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Worker, Job } from 'bullmq';
 import * as crypto from 'crypto';
+import * as Sentry from '@sentry/node';
 import { PrismaService } from '../prisma/prisma.service';
+import { getRequestContext, runWithRequestContext } from '../common/logging/request-context';
 import { RedisService } from '../redis/redis.service';
 import { AuditService } from '../audit/audit.service';
 import { MetaMessagesAdapter, TemplateComponent } from '../templates/meta-messages.adapter';
@@ -32,6 +34,7 @@ export interface SendMessageJobPayload {
   templateId: string;
   idempotencyKey: string;
   customVariables?: Record<string, string>;
+  reqId?: string;
 }
 
 @Injectable()
@@ -77,7 +80,8 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
       this.worker = new Worker(
         QUEUE_NAMES.CAMPAIGN_MESSAGES,
         async (job: Job<SendMessageJobPayload>) => {
-          return this.processJob(job);
+          const reqId = job.data?.reqId ?? `job-${job.id ?? 'unknown'}`;
+          return runWithRequestContext({ reqId }, () => this.processJob(job));
         },
         {
           connection,
@@ -89,16 +93,19 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         },
       );
 
-      this.worker.on('completed', (job: Job) => {
+      this.worker.on('completed', (job: Job<SendMessageJobPayload>) => {
+        const reqId = job.data?.reqId;
         this.logger.debug(
-          `Job ${job.id} on queue ${QUEUE_NAMES.CAMPAIGN_MESSAGES} completed successfully`,
+          `Job ${job.id} on queue ${QUEUE_NAMES.CAMPAIGN_MESSAGES} completed successfully${reqId ? ` [reqId=${reqId}]` : ''}`,
         );
       });
 
       this.worker.on('failed', async (job: Job<SendMessageJobPayload> | undefined, err: Error) => {
+        const reqId = job?.data?.reqId;
         this.logger.warn(
-          `Job ${job?.id} on queue ${QUEUE_NAMES.CAMPAIGN_MESSAGES} failed: ${err.message}`,
+          `Job ${job?.id} on queue ${QUEUE_NAMES.CAMPAIGN_MESSAGES} failed: ${err.message}${reqId ? ` [reqId=${reqId}]` : ''}`,
         );
+        this.captureWorkerError(err, reqId, job?.id ? String(job.id) : undefined);
         if (job && job.data?.idempotencyKey) {
           const maxAttempts = job.opts?.attempts ?? 1;
           if (job.attemptsMade >= maxAttempts) {
@@ -117,6 +124,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
 
       this.worker.on('error', (err: Error) => {
         this.logger.error(`BullMQ Worker encountered an error: ${err.message}`);
+        this.captureWorkerError(err, getRequestContext()?.reqId);
       });
 
       this.logger.log(
@@ -135,15 +143,36 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private captureWorkerError(err: Error, reqId?: string, jobId?: string): void {
+    const sentryDsn =
+      this.config.get<string>('SENTRY_DSN_BACKEND') ||
+      this.config.get<string>('SENTRY_DSN') ||
+      process.env['SENTRY_DSN_BACKEND'] ||
+      process.env['SENTRY_DSN'];
+    if (!sentryDsn) {
+      return;
+    }
+    Sentry.withScope((scope) => {
+      if (reqId) {
+        scope.setTag('reqId', reqId);
+      }
+      if (jobId) {
+        scope.setTag('jobId', jobId);
+      }
+      Sentry.captureException(err);
+    });
+  }
+
   /**
    * Core processing method for each outbound message job.
    */
   async processJob(job: Job<SendMessageJobPayload>): Promise<any> {
     const payload = job.data;
     const { campaignId, clientId, phone, templateId, idempotencyKey } = payload;
+    const reqId = payload.reqId ?? getRequestContext()?.reqId;
 
     this.logger.log(
-      `Processing message job ${job.id} for client ${clientId} | Key: ${idempotencyKey}`,
+      `Processing message job ${job.id} for client ${clientId} | Key: ${idempotencyKey}${reqId ? ` | reqId=${reqId}` : ''}`,
     );
 
     // Circuit breaker check

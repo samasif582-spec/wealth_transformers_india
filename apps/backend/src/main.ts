@@ -1,11 +1,30 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Logger } from 'nestjs-pino';
 import helmet from 'helmet';
 import * as Sentry from '@sentry/node';
 import { json, urlencoded } from 'express';
 import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './common/filters/global-exception.filter';
+
+function getAppRelease(): string {
+  if (process.env['npm_package_version']) {
+    return process.env['npm_package_version'];
+  }
+  for (const relPath of ['../package.json', '../../package.json']) {
+    try {
+      const raw = fs.readFileSync(path.resolve(__dirname, relPath), 'utf8');
+      const pkg = JSON.parse(raw) as { version?: string };
+      if (pkg?.version) return pkg.version;
+    } catch {
+      // Try next relative path
+    }
+  }
+  return 'unknown';
+}
 
 const VERCEL_PREVIEW_ORIGIN_REGEX = /^https:\/\/[a-z0-9-]+\.vercel\.app$/i;
 
@@ -51,19 +70,26 @@ async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule, {
     rawBody: true,
     bodyParser: true,
+    bufferLogs: true,
   });
+  app.useLogger(app.get(Logger));
 
   const config = app.get(ConfigService);
   const nodeEnv = config.get<string>('NODE_ENV', 'development');
   const port = config.get<number>('PORT', 3000);
   const apiBaseUrl = config.get<string>('VITE_API_BASE_URL', 'http://localhost:5173');
-  const sentryDsn = config.get<string>('SENTRY_DSN_BACKEND');
+  const sentryDsn =
+    config.get<string>('SENTRY_DSN_BACKEND') ||
+    config.get<string>('SENTRY_DSN') ||
+    process.env['SENTRY_DSN_BACKEND'] ||
+    process.env['SENTRY_DSN'];
 
   // ── Sentry error monitoring ────────────────────────────────────────────────
-  if (sentryDsn && nodeEnv === 'production') {
+  if (sentryDsn) {
     Sentry.init({
       dsn: sentryDsn,
       environment: nodeEnv,
+      release: getAppRelease(),
       tracesSampleRate: 0.1,
       beforeSend(event: any) {
         // Scrub PII from Sentry payloads
