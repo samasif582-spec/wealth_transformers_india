@@ -205,4 +205,170 @@ Verify all of the following before promoting any production deployment on Render
 - [ ] **Content-Security-Policy (CSP) & Helmet:** Production API and frontend responses emit strict `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Strict-Transport-Security` (HSTS) headers.
 - [ ] **TLS / HTTPS Enforcement:** Render custom domains enforce TLS 1.2+ with HTTP-to-HTTPS redirect enabled; Postgres and Redis connections require TLS (`sslmode=require` / `rediss://`).
 
+---
+
+## 7. Complete Environment Variable Matrix
+
+All production secrets must be stored in **Render Environment Groups / Secrets Manager** (never committed to Git). Missing required secrets fail closed at startup.
+
+### Core Runtime, Database & Cache
+
+| Variable | Required | Default / Format | Purpose |
+|---|---|---|---|
+| `NODE_ENV` | Yes | `production` / `staging` | Runtime environment mode. |
+| `PORT` | No | `3000` | HTTP listen port for NestJS backend. |
+| `FORCE_HTTPS` | Yes (prod) | `true` | Enforces HTTPS redirects / secure cookie posture behind Render TLS proxy. |
+| `LOG_LEVEL` | No | `info` | Pino structured logger threshold (`fatal`, `error`, `warn`, `info`, `debug`, `trace`). |
+| `DATABASE_URL` | Yes | `postgresql://...?sslmode=require` | Primary PostgreSQL connection URI (TLS required in production). |
+| `REDIS_URL` | Yes | `rediss://...` | Redis connection URI for BullMQ queues, rate limiting, and cache-aside (TLS required in production). |
+| `FRONTEND_URL` | Yes | `https://app.<domain>` | Canonical frontend URL used for auth redirects, links, and origin validation. |
+| `CORS_ORIGINS` | Yes | Comma-separated origins | Exact allowed CORS origins (never `*` when `credentials: true`). |
+| `INTERNAL_API_SECRET` | Yes | 256-bit hex | Shared secret verified by `InternalApiKeyGuard` via `X-Internal-Api-Key` header (also referenced as `INTERNAL_API_KEY` in external integrations). |
+
+### Authentication & JWT (`RS256` + Hybrid PQC)
+
+| Variable | Required | Default / Format | Purpose |
+|---|---|---|---|
+| `JWT_PRIVATE_KEY` | Yes | Base64-encoded PEM | Active `RS256` private signing key. |
+| `JWT_PUBLIC_KEY` | Yes | Base64-encoded PEM | Active `RS256` public verification key. |
+| `JWT_KEY_ID` | No | `wt-rs256-v2` | Key ID (`kid`) stamped into issued `RS256` JWT headers. |
+| `JWT_PUBLIC_KEY_PREV` | Rotation only | Base64-encoded PEM | Previous `RS256` public key during 7-day dual-verify window (remove after `2026-12-12` cutover). |
+| `JWT_KEY_ID_PREV` | Rotation only | `wt-rs256-v1` | Key ID of the previous `RS256` public key during rotation. |
+| `JWT_ACCESS_TOKEN_TTL` | No | `900` (15 min) | Access token lifetime in seconds. |
+| `JWT_REFRESH_TOKEN_TTL` | No | `604800` (7 days) | Refresh token lifetime in seconds. |
+
+### Post-Quantum Cryptography (`PQC_*` Keys & Flags)
+
+Provides **quantum-resistant protection for long-lived data** (hybrid X25519 + ML-KEM-768 column encryption and hybrid Ed25519 + ML-DSA-65 JWT signing).
+
+| Variable | Required | Default / Format | Purpose |
+|---|---|---|---|
+| `PQC_COLUMN_ENCRYPTION_ENABLED` | Yes (prod) | `false` (`true` in prod) | Enables hybrid X25519 + ML-KEM-768 + AES-256-GCM column-level PII encryption (`PqcColumnService`). |
+| `PQC_KEM_KEY_ID` | Yes if enabled | `wt-kem-v1` | Active KEM key identifier (`kid`) stored in `*Kid` columns (logical active KID). |
+| `PQC_KEM_X25519_PUBLIC_KEY` | Yes if enabled | Base64 (32 bytes) | Active X25519 public key for hybrid KEM encapsulation. |
+| `PQC_KEM_X25519_PRIVATE_KEY` | Yes if enabled | Base64 (32 bytes) | Active X25519 private key for hybrid KEM decapsulation. |
+| `PQC_KEM_MLKEM_PUBLIC_KEY` | Yes if enabled | Base64 (1184 bytes) | Active ML-KEM-768 public key. |
+| `PQC_KEM_MLKEM_SECRET_KEY` | Yes if enabled | Base64 (2400 bytes) | Active ML-KEM-768 secret key. |
+| `PQC_KEM_KEYS_PREV_JSON` | Rotation only | JSON array | Previous KEM private keys (`[{ kid, x25519PrivateKey, mlKemSecretKey }]`) for zero-downtime decryption of older rows. |
+| `PQC_BLIND_INDEX_KEY` | Yes if enabled | Hex (>= 64 chars / 32 bytes) | HMAC-SHA256 key for deterministic blind-index lookups (`whatsappHash`, `emailHash`). |
+| `PQC_HYBRID_JWT_ENABLED` | No | `false` (`true` after cutover) | Enables issuing and verifying hybrid Ed25519 + ML-DSA-65 JWTs (`HybridJwtService`). |
+| `PQC_HYBRID_JWT_DUAL_VERIFY` | No | `true` | Allows verifying both legacy `RS256` and hybrid PQC JWTs during migration (`false` after `2026-12-12` cutover). |
+| `PQC_SIG_KEY_ID` | Yes if hybrid JWT | `wt-sig-v1` | Active hybrid signing key identifier (`kid`). |
+| `PQC_SIG_ED25519_PUBLIC_KEY` | Yes if hybrid JWT | Base64 (32 bytes) | Active Ed25519 public verification key. |
+| `PQC_SIG_ED25519_PRIVATE_KEY` | Yes if hybrid JWT | Base64 (32 bytes) | Active Ed25519 private signing key. |
+| `PQC_SIG_MLDSA_PUBLIC_KEY` | Yes if hybrid JWT | Base64 (1952 bytes) | Active ML-DSA-65 public verification key. |
+| `PQC_SIG_MLDSA_SECRET_KEY` | Yes if hybrid JWT | Base64 (4032 bytes) | Active ML-DSA-65 secret signing key. |
+| `PQC_SIG_PUBLIC_KEYS_PREV_JSON` | Rotation only | JSON array | Previous hybrid signing public keys (`[{ kid, ed25519PublicKey, mlDsaPublicKey }]`) during rotation grace window. |
+| `PQC_DISABLE_DISK_CHAT_BACKUP` | No | `false` (`true` in prod) | Disables plaintext disk chat-storage fallback when PQC column encryption is active. |
+
+### Meta / WhatsApp Cloud API & Observability
+
+| Variable | Required | Default / Format | Purpose |
+|---|---|---|---|
+| `META_ACCESS_TOKEN` | Yes (live) | Meta System User Token | Bearer token for WhatsApp Cloud API outbound requests. |
+| `META_APP_SECRET` | Yes | Hex / Meta App Secret | HMAC-SHA256 secret used by `MetaSignatureGuard` (`X-Hub-Signature-256`). |
+| `META_VERIFY_TOKEN` | Yes | High-entropy string | Webhook subscription challenge token (`hub.verify_token`; also referenced as `META_WEBHOOK_VERIFY_TOKEN`). |
+| `META_PHONE_NUMBER_ID` | Yes (live) | Numeric ID | WhatsApp Business Phone Number ID. |
+| `META_WABA_ID` | Yes (live) | Numeric ID | WhatsApp Business Account ID. |
+| `META_MESSAGES_PER_SECOND` | No | `80` | Outbound Meta API rate-limit ceiling per second. |
+| `SENTRY_DSN_BACKEND` | Yes (prod) | Sentry DSN URL | Backend Sentry error tracking DSN (falls back to `SENTRY_DSN` if unset). |
+| `VITE_SENTRY_DSN` | Yes (prod) | Sentry DSN URL | Frontend Vite build-time Sentry DSN (`apps/frontend`). |
+
+---
+
+## 8. Disaster Recovery (DR) & RPO/RTO
+
+### Recovery Objectives
+
+- **RPO (Recovery Point Objective):** **`<= 24h`** via Render Managed PostgreSQL automated daily backups (and `<= 15m` when Point-in-Time Recovery / WAL archiving is active on production tiers).
+- **RTO (Recovery Time Objective):** **`<= 30m`** for full service restoration (Render service redeploy + `pg_restore` from the latest encrypted backup).
+
+### Render Region Failover Procedure
+
+If the primary Render region experiences a prolonged outage:
+
+1. **Provision Secondary Region Infrastructure (from `render.yaml`):**
+   - Create a new Render Managed PostgreSQL instance and Render Key Value (Redis) instance in the secondary region.
+   - Deploy `wt-whatsapp-backend-production` (and frontend static/web service) in the secondary region using [`render.yaml`](../render.yaml).
+2. **Restore Database:**
+   - Download the latest verified automated encrypted backup (or PITR snapshot) from the primary region's backup store.
+   - Restore into the secondary PostgreSQL instance using `pg_restore --no-owner --no-privileges --clean --if-exists -d "$TARGET_DATABASE_URL" <backup.dump>`.
+   - Verify row counts on `users`, `clients`, `whatsapp_consents`, `audit_logs`, `campaigns`, and `message_templates`.
+3. **Populate Environment Secrets:**
+   - Mirror the production Render Environment Group (`DATABASE_URL`, `REDIS_URL`, `JWT_*`, `PQC_KEM_*`, `PQC_SIG_*`, `PQC_BLIND_INDEX_KEY`, `META_*`, `INTERNAL_API_SECRET`, `SENTRY_DSN_BACKEND`) into the secondary region services.
+   - **Critical:** Encrypted PII columns cannot be decrypted without the exact `PQC_KEM_*` keys matching each row's `piiKid`.
+4. **Cutover & Smoke Verify:**
+   - Verify `GET /api/v1/health` returns `200 OK` (`"status": "healthy"`).
+   - Update DNS / custom domain CNAMEs to point to the secondary region Render service and update the Meta Webhook callback URL if the API hostname changed.
+
+---
+
+## 9. Key Rotation & Compromise Procedures
+
+### Key Rotation Calendar
+
+| Key / Secret | Cadence | Scheduled Cutover / Notes |
+|---|---|---|
+| **`RS256` v1 (`wt-rs256-v1`) Removal** | **One-time cutover** | **`2026-12-12`** — Disable `PQC_HYBRID_JWT_DUAL_VERIFY=false` (once all clients hold hybrid tokens) and remove `JWT_PUBLIC_KEY_PREV` / `JWT_KEY_ID_PREV` (`wt-rs256-v1`). |
+| `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY` (`RS256`) | Every 90 days (while active) | Keep `JWT_PUBLIC_KEY_PREV` active for 7 days (`JWT_REFRESH_TOKEN_TTL=604800s`), then remove. |
+| `PQC_SIG_*` (Hybrid Ed25519 + ML-DSA-65) | Every 90 days | Increment `PQC_SIG_KEY_ID` (e.g., `wt-sig-v1` → `wt-sig-v2`) and place old public keys in `PQC_SIG_PUBLIC_KEYS_PREV_JSON` for 7 days. |
+| `PQC_KEM_*` (Hybrid X25519 + ML-KEM-768) | Every 180 days | Increment `PQC_KEM_KEY_ID` (e.g., `wt-kem-v1` → `wt-kem-v2`), move old private keys into `PQC_KEM_KEYS_PREV_JSON`, then re-encrypt rows via `pqc-backfill.ts`. |
+| `PQC_BLIND_INDEX_KEY` | Every 180 days (or on compromise) | Requires re-computing blind-index hashes across `clients` (`--reindex-blind-indexes`). |
+| `META_ACCESS_TOKEN` / `META_APP_SECRET` / `META_VERIFY_TOKEN` | Every 90 days | Zero-downtime swap (procedure below). |
+| `INTERNAL_API_SECRET` | Every 90 days | Swap simultaneously in backend and n8n/internal callers. |
+
+### WhatsApp Token / App Secret Rotation (Zero-Downtime)
+
+1. **`META_ACCESS_TOKEN`:** Generate a new System User token in Meta Business Manager with `whatsapp_business_messaging` and `whatsapp_business_management` permissions. Update `META_ACCESS_TOKEN` in Render Environment Variables and trigger a rolling restart. Revoke the old token only after confirming outbound sends succeed.
+2. **`META_APP_SECRET`:** During a low-traffic window, rotate the App Secret in Meta App Dashboard → Settings → Basic, immediately update `META_APP_SECRET` in Render Environment Variables, and trigger a rolling restart so `MetaSignatureGuard` validates `X-Hub-Signature-256` against the new secret.
+3. **`META_VERIFY_TOKEN` (`META_WEBHOOK_VERIFY_TOKEN`):** Generate a new high-entropy token (`openssl rand -hex 32`), update `META_VERIFY_TOKEN` in Render, restart the backend, and re-verify the webhook subscription in Meta App Dashboard → WhatsApp → Configuration.
+
+### PQC Key Compromise Procedure
+
+If any PQC key (`PQC_KEM_*`, `PQC_SIG_*`, or `PQC_BLIND_INDEX_KEY`) is suspected compromised:
+
+1. **Rotate KEM Keys (`PQC_KEM_*`) for Long-Lived PII:**
+   - Generate a new X25519 + ML-KEM-768 keypair and increment `PQC_KEM_KEY_ID` (e.g., `wt-kem-v1` → `wt-kem-v2`).
+   - Move the outgoing private key into `PQC_KEM_KEYS_PREV_JSON` temporarily so existing rows can still be decrypted during re-encryption.
+   - Deploy the updated environment variables to Render.
+2. **Rotate Signing Keys (`PQC_SIG_*`) & Blind Index Key (`PQC_BLIND_INDEX_KEY`):**
+   - Generate a new Ed25519 + ML-DSA-65 keypair and increment `PQC_SIG_KEY_ID` (e.g., `wt-sig-v1` → `wt-sig-v2`). Do **not** retain a compromised signing key in `PQC_SIG_PUBLIC_KEYS_PREV_JSON` (force immediate session re-authentication).
+   - Generate a new 32+ byte hex `PQC_BLIND_INDEX_KEY` (`openssl rand -hex 32`).
+3. **Re-Encrypt Long-Lived PII Columns & Re-Index Blind Indexes:**
+   - Run the idempotent backfill script ([`apps/backend/scripts/pqc-backfill.ts`](../apps/backend/scripts/pqc-backfill.ts)) to re-encrypt long-lived PII columns with **quantum-resistant protection for long-lived data** and recompute blind indexes:
+     ```bash
+     cd apps/backend
+     npx ts-node --project tsconfig.json -r tsconfig-paths/register scripts/pqc-backfill.ts --batch-size=100 --reindex-blind-indexes
+     ```
+   - Verify round-trip decryption succeeds and all rows now reference the new `PQC_KEM_KEY_ID`.
+4. **Purge Compromised Key Material:**
+   - Remove the compromised key entry from `PQC_KEM_KEYS_PREV_JSON` and restart the backend.
+   - Audit `audit_logs` and Sentry for unauthorized access during the exposure window.
+
+---
+
+## 10. Incident Response Checklist & Release/Rollback Reference
+
+### Incident Response Checklist
+
+1. **Detect & Acknowledge (0–5 min):**
+   - Confirm alert in `#ops-alerts` / Sentry / BetterStack (`GET /api/v1/health`).
+   - Assign an Incident Commander (IC) and open an incident thread.
+2. **Triage & Scope (5–15 min):**
+   - Correlate Sentry `reqId` tags with Pino logs in Render.
+   - Check Postgres connectivity, Redis `INFO memory` / `evicted_keys`, and BullMQ queue depth / oldest job age.
+3. **Contain & Mitigate (15–30 min):**
+   - If caused by a recent deployment, execute an immediate rollback per [`docs/release-and-rollback.md`](file:///v:/Asif/Whatsapp/docs/release-and-rollback.md).
+   - If caused by credential/key exposure, execute Section 9 rotation/compromise procedures immediately.
+   - If caused by outbound Meta/campaign flood, pause BullMQ campaign workers or scale concurrency down.
+4. **Recover & Verify:**
+   - Confirm `GET /api/v1/health` returns `200 OK`, error rate drops below `< 1%`, and BullMQ backlog drains.
+5. **Post-Incident Review:**
+   - Write a blameless postmortem within 48 hours covering timeline, root cause, RPO/RTO impact, and preventive action items.
+
+### Release & Rollback Reference
+
+- See [`docs/release-and-rollback.md`](file:///v:/Asif/Whatsapp/docs/release-and-rollback.md) for deployment promotion gates, pre-migration snapshot rules, and Render rollback procedures.
+
+
 
